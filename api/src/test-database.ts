@@ -6,9 +6,10 @@ import initSqlJs, {
 } from "sql.js";
 import migration0001 from "../migrations/0001_initial_schema.sql?raw";
 import migration0002 from "../migrations/0002_domain_policies.sql?raw";
+import migration0003 from "../migrations/0003_change_confirmation.sql?raw";
 
 // Applied in order, like the real migration runner.
-export const MIGRATIONS = [migration0001, migration0002];
+export const MIGRATIONS = [migration0001, migration0002, migration0003];
 
 const SQL = await initSqlJs();
 

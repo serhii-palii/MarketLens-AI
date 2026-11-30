@@ -232,6 +232,44 @@ describe("domain policies", () => {
   });
 });
 
+describe("change confirmation columns", () => {
+  it("clears a page's baseline and pending pointers when their snapshots are deleted", () => {
+    seedChain();
+    db.run(
+      "UPDATE monitored_pages SET baseline_snapshot_id = 1, pending_snapshot_id = 2 WHERE id = 1",
+    );
+    db.run("DELETE FROM changes");
+    db.run("DELETE FROM snapshots WHERE id = 2");
+    expect(
+      rows(
+        "SELECT baseline_snapshot_id AS b, pending_snapshot_id AS p FROM monitored_pages",
+      ),
+    ).toEqual([{ b: 1, p: null }]);
+  });
+
+  it("backfills the baseline from existing snapshots when the migration runs", () => {
+    const old = new SQL.Database();
+    old.run("PRAGMA foreign_keys = ON");
+    old.exec(MIGRATIONS[0] ?? "");
+    old.run("INSERT INTO competitors (name) VALUES ('Acme')");
+    old.run(
+      "INSERT INTO monitored_pages (competitor_id, url, category) VALUES (1, 'https://example.test/a', 'product')",
+    );
+    for (const hash of ["h1", "h2"]) {
+      old.run(
+        "INSERT INTO snapshots (monitored_page_id, content_hash, final_url, main_text, http_status, html_bytes, fetched_at) VALUES (1, ?, 'https://example.test/a', 't', 200, 1, ?)",
+        [hash, T],
+      );
+    }
+    old.exec(MIGRATIONS[2] ?? "");
+    expect(
+      old.exec(
+        "SELECT baseline_snapshot_id, pending_snapshot_id FROM monitored_pages",
+      )[0]?.values[0],
+    ).toEqual([2, null]);
+  });
+});
+
 describe("scheduler lookup and usage counters", () => {
   it("finds the next due page through the partial index", () => {
     seedChain();
