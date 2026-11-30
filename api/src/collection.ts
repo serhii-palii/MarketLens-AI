@@ -7,6 +7,8 @@ import { checkMonitoredUrl, isPublicIpAddress } from "./url-safety";
 export const MAX_FETCH_BYTES = 1_000_000;
 export const MAX_REDIRECTS = 3;
 export const REQUEST_TIMEOUT_MS = 8_000;
+// One page check, including every redirect and the robots.txt lookup, must finish within this time.
+export const OVERALL_TIMEOUT_MS = 25_000;
 export const ROBOTS_TTL_MS = 24 * 60 * 60 * 1000;
 export const USER_AGENT = "MarketLensBot/0.1";
 const ROBOTS_AGENT = "marketlensbot";
@@ -64,6 +66,7 @@ export interface CollectOptions {
   robots: RobotsCache;
   nowMs?: () => number;
   maxBytes?: number;
+  deadlineMs?: number;
 }
 
 type DnsOutcome =
@@ -73,9 +76,62 @@ type HopResult =
   | { ok: true; response: Response }
   | { ok: false; reason: FetchFailureReason };
 
+interface Deadline {
+  signal: AbortSignal;
+  race<T>(promise: Promise<T>): Promise<T>;
+  dispose(): void;
+}
+
 interface Context {
   options: CollectOptions;
   dns: Map<string, DnsOutcome>;
+  deadline: Deadline;
+}
+
+// A hard limit for the whole check. Racing every network wait against it means a stalled server cannot hold the check open,
+// even if the runtime does not stop a body that is still streaming when its request is aborted.
+function createDeadline(ms: number): Deadline {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      const error = new DOMException(
+        "The check took too long.",
+        "TimeoutError",
+      );
+      controller.abort(error);
+      reject(error);
+    }, ms);
+  });
+  expired.catch(() => undefined);
+  return {
+    signal: controller.signal,
+    race: (promise) => Promise.race([promise, expired]),
+    dispose: () => {
+      if (timer !== undefined) clearTimeout(timer);
+    },
+  };
+}
+
+// A per-request time limit that is also cancelled when the overall deadline passes.
+function requestSignal(
+  deadline: Deadline,
+  ms: number,
+): { signal: AbortSignal; dispose: () => void } {
+  const controller = new AbortController();
+  const abort = () =>
+    controller.abort(
+      new DOMException("The request took too long.", "TimeoutError"),
+    );
+  const timer = setTimeout(abort, ms);
+  deadline.signal.addEventListener("abort", abort, { once: true });
+  return {
+    signal: controller.signal,
+    dispose: () => {
+      clearTimeout(timer);
+      deadline.signal.removeEventListener("abort", abort);
+    },
+  };
 }
 
 const failure = (
@@ -103,18 +159,23 @@ interface DnsAnswer {
 async function lookup(
   hostname: string,
   type: "A" | "AAAA",
-  doFetch: typeof fetch,
+  context: Context,
 ): Promise<string[] | null> {
+  const limit = requestSignal(context.deadline, DNS_TIMEOUT_MS);
   try {
-    const response = await doFetch(
-      `${DNS_ENDPOINT}?name=${encodeURIComponent(hostname)}&type=${type}`,
-      {
-        headers: { accept: "application/dns-json" },
-        signal: AbortSignal.timeout(DNS_TIMEOUT_MS),
-      },
+    const response = await context.deadline.race(
+      context.options.fetch(
+        `${DNS_ENDPOINT}?name=${encodeURIComponent(hostname)}&type=${type}`,
+        {
+          headers: { accept: "application/dns-json" },
+          signal: limit.signal,
+        },
+      ),
     );
     if (!response.ok) return null;
-    const body = await response.json<{ Answer?: DnsAnswer[] }>();
+    const body = await context.deadline.race(
+      response.json<{ Answer?: DnsAnswer[] }>(),
+    );
     const wanted = type === "A" ? 1 : 28;
     return (body.Answer ?? []).flatMap((answer) =>
       answer.type === wanted && typeof answer.data === "string"
@@ -123,6 +184,8 @@ async function lookup(
     );
   } catch {
     return null;
+  } finally {
+    limit.dispose();
   }
 }
 
@@ -135,8 +198,8 @@ async function checkDns(
   if (known) return known;
 
   const [v4, v6] = await Promise.all([
-    lookup(hostname, "A", context.options.fetch),
-    lookup(hostname, "AAAA", context.options.fetch),
+    lookup(hostname, "A", context),
+    lookup(hostname, "AAAA", context),
   ]);
   const addresses = [...(v4 ?? []), ...(v6 ?? [])];
   let outcome: DnsOutcome;
@@ -156,21 +219,27 @@ async function fetchHop(url: string, context: Context): Promise<HopResult> {
   const dns = await checkDns(new URL(checked.url).hostname, context);
   if (!dns.ok) return { ok: false, reason: dns.reason };
 
+  const limit = requestSignal(context.deadline, REQUEST_TIMEOUT_MS);
   try {
-    const response = await context.options.fetch(checked.url, {
-      redirect: "manual",
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-      headers: {
-        "user-agent": USER_AGENT,
-        accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1",
-      },
-    });
+    const response = await context.deadline.race(
+      context.options.fetch(checked.url, {
+        redirect: "manual",
+        signal: limit.signal,
+        headers: {
+          "user-agent": USER_AGENT,
+          accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1",
+          "accept-language": "en-US,en;q=0.9",
+        },
+      }),
+    );
     return { ok: true, response };
   } catch (error) {
     return {
       ok: false,
       reason: isTimeout(error) ? "timeout" : "network_error",
     };
+  } finally {
+    limit.dispose();
   }
 }
 
@@ -195,19 +264,21 @@ interface BodyRead {
 async function readCapped(
   response: Response,
   maxBytes: number,
+  deadline: Deadline,
 ): Promise<BodyRead> {
   if (!response.body) return { bytes: new Uint8Array(0), truncated: false };
   const reader = response.body.getReader();
   const parts: Uint8Array[] = [];
   let total = 0;
   while (total < maxBytes) {
-    const { done, value } = await reader.read();
+    const { done, value } = await deadline.race(reader.read());
     if (done) break;
     parts.push(value);
     total += value.byteLength;
   }
   let truncated = total > maxBytes;
-  if (total >= maxBytes && !truncated) truncated = !(await reader.read()).done;
+  if (total >= maxBytes && !truncated)
+    truncated = !(await deadline.race(reader.read())).done;
   await reader.cancel();
 
   const bytes = new Uint8Array(Math.min(total, maxBytes));
@@ -262,7 +333,11 @@ async function loadRobots(
       continue;
     }
     if (response.status >= 200 && response.status < 300) {
-      const { bytes } = await readCapped(response, MAX_ROBOTS_BYTES);
+      const { bytes } = await readCapped(
+        response,
+        MAX_ROBOTS_BYTES,
+        context.deadline,
+      );
       const entry: RobotsEntry = {
         kind: "rules",
         text: new TextDecoder().decode(bytes),
@@ -309,7 +384,19 @@ export async function collectPage(
   inputUrl: string,
   options: CollectOptions,
 ): Promise<CollectResult> {
-  const context: Context = { options, dns: new Map() };
+  const deadline = createDeadline(options.deadlineMs ?? OVERALL_TIMEOUT_MS);
+  try {
+    return await collectWithin({ options, dns: new Map(), deadline }, inputUrl);
+  } finally {
+    deadline.dispose();
+  }
+}
+
+async function collectWithin(
+  context: Context,
+  inputUrl: string,
+): Promise<CollectResult> {
+  const { options } = context;
   const initial = checkMonitoredUrl(inputUrl);
   if (!initial.ok) return failure("invalid_url");
 
@@ -354,7 +441,11 @@ export async function collectPage(
       });
     }
     try {
-      const { bytes, truncated } = await readCapped(response, maxBytes);
+      const { bytes, truncated } = await readCapped(
+        response,
+        maxBytes,
+        context.deadline,
+      );
       const page: FetchedPage = {
         finalUrl: current,
         status: response.status,

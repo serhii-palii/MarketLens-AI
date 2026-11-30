@@ -42,6 +42,13 @@ def main(path):
             other[route].append(cpu)
 
     print(f"rows: {len(rows)}   outcomes: {dict(outcomes)}")
+    problems = [row for row in rows if row.get("$workers.outcome") not in (None, "", "ok")]
+    if problems:
+        print("\nRequests that did not finish normally (route pattern, outcome, status, cpu ms, wall ms)")
+        for row in problems[:10]:
+            route = re.sub(r"\d+", "N", re.sub(r"https?://[^/\s]+", "", row.get("source.message", "")))[:40]
+            print(f"  {route:<40} {row.get('$workers.outcome')} {row.get('$workers.event.response.status', '')} "
+                  f"{row.get('$workers.cpuTimeMs', '')} {row.get('$workers.wallTimeMs', '')}")
     print("\nPage checks (CPU and wall time in ms)")
     print(f"{'page':>4} {'runs':>4} {'cpu median':>10} {'cpu max':>8} {'wall median':>11}")
     for page_id in sorted(by_page):

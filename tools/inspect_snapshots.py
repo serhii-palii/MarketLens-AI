@@ -3,6 +3,7 @@
 # Shows what the stored snapshots of a page contain, or what changed between its two newest snapshots.
 # Run: python3 tools/inspect_snapshots.py show 4 9      (summary of the newest snapshot of pages 4 and 9)
 #      python3 tools/inspect_snapshots.py diff 8 12     (what changed between the two newest snapshots)
+#      python3 tools/inspect_snapshots.py changes 8 12  (confirmed changes with their significance and edits)
 # The output is public page text only: no address, key, or cookie is printed.
 import argparse
 import difflib
@@ -73,14 +74,37 @@ def diff(api, page_id):
         print(f"   … ({max(len(removed), len(added)) - MAX_LINES} more lines not shown)")
 
 
+def changes(api, page_id):
+    status, body = api.call("GET", f"/api/owner/pages/{page_id}/changes")
+    print(f"\n== page {page_id}")
+    items = body.get("changes", []) if status == 200 else []
+    if not items:
+        print("no confirmed changes yet")
+        return
+    for item in items[:5]:
+        verdict = "significant" if item["significant"] else "minor"
+        print(f"change {item['id']}: {verdict}, score {item['score']}, types {','.join(item['types'])}, "
+              f"analysis {item['analysisState']}")
+    status, body = api.call("GET", f"/api/owner/changes/{items[0]['id']}")
+    diff = body.get("change", {}).get("diff", {}) if status == 200 else {}
+    print(f"newest change {items[0]['id']}: {diff.get('modifiedCount', 0)} edited, {diff.get('addedCount', 0)} added, "
+          f"{diff.get('removedCount', 0)} removed paragraphs; title changed={diff.get('titleChanged')}")
+    for pair in diff.get("modified", [])[:6]:
+        print("   -", clip(pair["before"]))
+        print("   +", clip(pair["after"]))
+    for line in diff.get("priceMentions", [])[:5]:
+        print("   price:", clip(line))
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("mode", choices=["show", "diff"])
+    parser.add_argument("mode", choices=["show", "diff", "changes"])
     parser.add_argument("pages", nargs="+", type=int)
     args = parser.parse_args()
+    handlers = {"show": show, "diff": diff, "changes": changes}
     with session() as api:
         for page_id in args.pages:
-            (show if args.mode == "show" else diff)(api, page_id)
+            handlers[args.mode](api, page_id)
     print("\nOnly public page text is shown above.")
 
 

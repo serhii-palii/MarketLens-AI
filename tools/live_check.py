@@ -66,7 +66,7 @@ def all_pages(api):
 
 def run_checks(api, rounds):
     pages = all_pages(api)
-    header = f"{'id':>3}  {'site':<18} {'page':<28} {'outcome':<15} {'detail':<26} {'KB':>5} {'from':<9} {'trunc':<5} {'secs':>5}"
+    header = f"{'id':>3}  {'site':<18} {'page':<28} {'outcome':<16} {'detail':<26} {'KB':>5} {'from':<9} {'trunc':<5} {'secs':>5}"
     for number in range(1, rounds + 1):
         print(f"\nRound {number} of {rounds}")
         print(header)
@@ -79,8 +79,10 @@ def run_checks(api, rounds):
             detail = result.get("reason") or (f"HTTP {result['httpStatus']}" if result.get("httpStatus") else "")
             if result.get("reason") == "http_error" and result.get("httpStatus"):
                 detail = f"http_error {result['httpStatus']}"
+            if outcome == "confirmed_change":
+                detail = f"{'significant' if result.get('significant') else 'minor'} {result.get('score')}"
             kilobytes = f"{result['bytesRead'] / 1000:.0f}" if result.get("bytesRead") else "-"
-            print(f"{page_id:>3}  {site[:18]:<18} {label[:28]:<28} {outcome:<15} {str(detail)[:26]:<26} {kilobytes:>5} "
+            print(f"{page_id:>3}  {site[:18]:<18} {label[:28]:<28} {outcome:<16} {str(detail)[:26]:<26} {kilobytes:>5} "
                   f"{(result.get('extractedFrom') or '-'):<9} {('-' if result.get('truncated') is None else str(result['truncated']).lower()):<5} {seconds:>5.1f}")
             time.sleep(1)
 

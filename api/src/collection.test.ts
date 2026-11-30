@@ -85,7 +85,7 @@ beforeEach(() => {
 const run = (
   url: string,
   network: Network,
-  extra: { maxBytes?: number; nowMs?: () => number } = {},
+  extra: { maxBytes?: number; nowMs?: () => number; deadlineMs?: number } = {},
 ) => collectPage(url, { fetch: network.fetch, robots, ...extra });
 const pageRequests = (network: Network) =>
   network.requests
@@ -111,6 +111,11 @@ describe("successful collection", () => {
     expect(
       network.requests.find((r) => r.url === PAGE)?.headers.get("user-agent"),
     ).toBe(USER_AGENT);
+    expect(
+      network.requests
+        .find((r) => r.url === PAGE)
+        ?.headers.get("accept-language"),
+    ).toBe("en-US,en;q=0.9");
   });
 
   it("decodes the declared character set", async () => {
@@ -466,5 +471,55 @@ describe("response limits and failures", () => {
       ok: false,
       reason: "timeout",
     });
+  });
+
+  it("gives up when the server never answers", async () => {
+    const network = createNetwork({
+      [PAGE]: () => new Promise<Response>(() => undefined),
+    });
+    const started = Date.now();
+    expect(await run(PAGE, network, { deadlineMs: 80 })).toMatchObject({
+      ok: false,
+      reason: "timeout",
+    });
+    expect(Date.now() - started).toBeLessThan(2000);
+  });
+
+  it("gives up when the body stops arriving", async () => {
+    let sent = false;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (!sent) {
+          sent = true;
+          controller.enqueue(new TextEncoder().encode("<html>partial"));
+          return undefined;
+        }
+        return new Promise<void>(() => undefined);
+      },
+    });
+    const network = createNetwork({
+      [PAGE]: () =>
+        new Response(stream, { headers: { "content-type": "text/html" } }),
+    });
+    const started = Date.now();
+    expect(await run(PAGE, network, { deadlineMs: 80 })).toMatchObject({
+      ok: false,
+      reason: "timeout",
+    });
+    expect(Date.now() - started).toBeLessThan(2000);
+  });
+
+  it("gives up when the DNS service never answers", async () => {
+    const stalled = createNetwork({ [PAGE]: () => html("x") });
+    const hanging = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (new Request(input, init).url.includes("cloudflare-dns.com"))
+        return new Promise<Response>(() => undefined);
+      return stalled.fetch(input, init);
+    }) as typeof fetch;
+    const started = Date.now();
+    expect(
+      await collectPage(PAGE, { fetch: hanging, robots, deadlineMs: 80 }),
+    ).toMatchObject({ ok: false, reason: "dns_failed" });
+    expect(Date.now() - started).toBeLessThan(2000);
   });
 });
