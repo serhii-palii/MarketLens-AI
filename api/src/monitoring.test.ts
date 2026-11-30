@@ -8,6 +8,7 @@ import {
   checkMonitoredPage,
   type CheckDeps,
 } from "./monitoring";
+import { SIGNIFICANCE_THRESHOLD } from "./change-detection";
 import {
   createRobotsCache,
   getSnapshot,
@@ -95,21 +96,14 @@ describe("successful checks", () => {
     clock = new Date("2026-11-24T10:05:00.000Z");
     const result = await check(async () => okPage(pageHtml("$59")));
 
-    expect(result).toMatchObject({ outcome: "unchanged", snapshotId: null });
+    expect(result).toMatchObject({
+      outcome: "unchanged",
+      snapshotId: 1,
+      changeId: null,
+    });
     expect(scalar("SELECT COUNT(*) FROM snapshots")).toBe(1);
     expect(pageField("last_checked_at")).toBe("2026-11-24T10:05:00.000Z");
     expect(scalar("SELECT COUNT(*) FROM monitoring_runs")).toBe(2);
-  });
-
-  it("stores a new snapshot when the content changes", async () => {
-    addPage();
-    await check(async () => okPage(pageHtml("$59")));
-    const result = await check(async () => okPage(pageHtml("$69")));
-
-    expect(result?.outcome).toBe("new_snapshot");
-    expect(scalar("SELECT COUNT(*) FROM snapshots")).toBe(2);
-    const snapshots = await listSnapshots(testDb.database, 1);
-    expect(snapshots[0]?.contentHash).not.toBe(snapshots[1]?.contentHash);
   });
 
   it("records size and truncation", async () => {
@@ -143,6 +137,161 @@ describe("successful checks", () => {
 
   it("returns null for a page that does not exist", async () => {
     expect(await check(async () => okPage("x"), 42)).toBeNull();
+  });
+});
+
+const filler = Array.from(
+  { length: 40 },
+  (_, i) =>
+    `<p>Filler paragraph number ${i} describes a feature of the product in plain words.</p>`,
+).join("");
+const bigPage = (...paragraphs: string[]) =>
+  `<html><head><title>Pricing</title></head><body><main>${filler}${paragraphs.map((p) => `<p>${p}</p>`).join("")}</main></body></html>`;
+const PRO = (price: string) =>
+  `Pro plan: ${price} per user per month, billed annually.`;
+
+describe("change confirmation", () => {
+  const same = (html: string) => async () => okPage(html);
+
+  it("keeps a new version pending until it is seen again", async () => {
+    addPage();
+    await check(same(bigPage(PRO("$59"))));
+    clock = new Date("2026-11-24T10:00:00.000Z");
+    const result = await check(same(bigPage(PRO("$69"))));
+
+    expect(result).toMatchObject({ outcome: "pending_change", changeId: null });
+    expect(scalar("SELECT COUNT(*) FROM snapshots")).toBe(2);
+    expect(scalar("SELECT COUNT(*) FROM changes")).toBe(0);
+    expect(pageField("pending_snapshot_id")).toBe(2);
+    expect(pageField("baseline_snapshot_id")).toBe(1);
+    expect(pageField("next_check_at")).toBe("2026-11-24T10:30:00.000Z");
+  });
+
+  it("records a change when the same new version is seen on the next check", async () => {
+    addPage();
+    await check(same(bigPage(PRO("$59"))));
+    await check(same(bigPage(PRO("$69"))));
+    clock = new Date("2026-11-24T10:30:00.000Z");
+    const result = await check(same(bigPage(PRO("$69"))));
+
+    expect(result).toMatchObject({
+      outcome: "confirmed_change",
+      changeId: 1,
+      significant: true,
+      snapshotId: 2,
+    });
+    expect(result?.score).toBeGreaterThanOrEqual(SIGNIFICANCE_THRESHOLD);
+    expect(scalar("SELECT COUNT(*) FROM snapshots")).toBe(2);
+    expect(scalar("SELECT from_snapshot_id FROM changes")).toBe(1);
+    expect(scalar("SELECT to_snapshot_id FROM changes")).toBe(2);
+    expect(String(scalar("SELECT change_type FROM changes"))).toContain(
+      "numbers",
+    );
+    expect(scalar("SELECT analysis_state FROM changes")).toBe("pending");
+    expect(String(scalar("SELECT diff_json FROM changes"))).toContain("$69");
+    expect(pageField("baseline_snapshot_id")).toBe(2);
+    expect(pageField("pending_snapshot_id")).toBeNull();
+    expect(pageField("next_check_at")).toBe("2026-11-25T10:30:00.000Z");
+    expect(
+      scalar("SELECT changes_found FROM monitoring_runs WHERE id = 3"),
+    ).toBe(1);
+  });
+
+  it("ignores a version that disappears again", async () => {
+    addPage();
+    await check(same(bigPage(PRO("$59"))));
+    await check(same(bigPage(PRO("$69"))));
+    const result = await check(same(bigPage(PRO("$59"))));
+
+    expect(result?.outcome).toBe("reverted");
+    expect(pageField("pending_snapshot_id")).toBeNull();
+    expect(scalar("SELECT COUNT(*) FROM changes")).toBe(0);
+    expect(scalar("SELECT COUNT(*) FROM snapshots")).toBe(2);
+  });
+
+  it("stores each version of a page that alternates only once and records no change", async () => {
+    addPage();
+    const a = same(bigPage(PRO("$59")));
+    const b = same(bigPage(PRO("$69")));
+    await check(a);
+    await check(b);
+    await check(a);
+    const result = await check(b);
+
+    expect(result).toMatchObject({ outcome: "known_variant", snapshotId: 2 });
+    await check(a);
+    await check(b);
+    expect(scalar("SELECT COUNT(*) FROM snapshots")).toBe(2);
+    expect(scalar("SELECT COUNT(*) FROM changes")).toBe(0);
+    expect(pageField("baseline_snapshot_id")).toBe(1);
+  });
+
+  it("confirms a known version when it is seen twice in a row", async () => {
+    addPage();
+    const a = same(bigPage(PRO("$59")));
+    const b = same(bigPage(PRO("$69")));
+    await check(a);
+    await check(b);
+    await check(a);
+    await check(b);
+    const result = await check(b);
+
+    expect(result).toMatchObject({
+      outcome: "confirmed_change",
+      snapshotId: 2,
+    });
+    expect(scalar("SELECT COUNT(*) FROM snapshots")).toBe(2);
+    expect(scalar("SELECT COUNT(*) FROM changes")).toBe(1);
+  });
+
+  it("skips AI analysis for a change that is not significant", async () => {
+    addPage();
+    const text = (word: string) =>
+      same(
+        bigPage(
+          `Our platform helps teams ${word} their daily work with shared dashboards and simple reports.`,
+        ),
+      );
+    await check(text("organize"));
+    await check(text("arrange"));
+    const result = await check(text("arrange"));
+
+    expect(result).toMatchObject({
+      outcome: "confirmed_change",
+      significant: false,
+    });
+    expect(scalar("SELECT analysis_state FROM changes")).toBe("skipped");
+  });
+
+  it("records a reordering as a change that is not significant", async () => {
+    addPage();
+    await check(
+      same(
+        bigPage(
+          "First statement about the product.",
+          "Second statement about the product.",
+        ),
+      ),
+    );
+    const reordered = same(
+      bigPage(
+        "Second statement about the product.",
+        "First statement about the product.",
+      ),
+    );
+    await check(reordered);
+    await check(reordered);
+
+    expect(scalar("SELECT change_type FROM changes")).toBe("reordered");
+    expect(scalar("SELECT analysis_state FROM changes")).toBe("skipped");
+  });
+
+  it("checks again soon while a candidate is pending, but waits the full interval once settled", async () => {
+    addPage();
+    await check(same(bigPage(PRO("$59"))));
+    expect(pageField("next_check_at")).toBe("2026-11-24T10:00:00.000Z");
+    await check(same(bigPage(PRO("$69"))));
+    expect(pageField("next_check_at")).toBe("2026-11-23T10:30:00.000Z");
   });
 });
 

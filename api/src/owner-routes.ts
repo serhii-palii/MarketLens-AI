@@ -18,7 +18,9 @@ import {
 import { checkMonitoredPage } from "./monitoring";
 import {
   createRobotsCache,
+  getChange,
   getSnapshot,
+  listChanges,
   listSnapshots,
 } from "./monitoring-store";
 import type { AppEnv } from "./owner-auth";
@@ -219,4 +221,18 @@ ownerRoutes.get("/snapshots/:id", async (c) => {
   if (id === null) return badId(c);
   const snapshot = await getSnapshot(c.env.DB_PRIVATE, id);
   return snapshot ? c.json({ snapshot }) : notFound(c);
+});
+
+ownerRoutes.get("/pages/:id/changes", async (c) => {
+  const id = parseId(c.req.param("id"));
+  if (id === null) return badId(c);
+  if (!(await getPage(c.env.DB_PRIVATE, id))) return notFound(c);
+  return c.json({ changes: await listChanges(c.env.DB_PRIVATE, id) });
+});
+
+ownerRoutes.get("/changes/:id", async (c) => {
+  const id = parseId(c.req.param("id"));
+  if (id === null) return badId(c);
+  const change = await getChange(c.env.DB_PRIVATE, id);
+  return change ? c.json({ change }) : notFound(c);
 });

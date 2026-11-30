@@ -65,8 +65,12 @@ function similarity(a: Set<string>, b: Set<string>): number {
   return shared / (a.size + b.size - shared);
 }
 
+// Phone numbers vary by country and are not pricing signals, so they are ignored when comparing numbers.
+const PHONE_PATTERN = /\+?\d[\d\s().-]{7,}\d/g;
 const numbersIn = (value: string): string[] =>
-  (value.match(NUMBER_PATTERN) ?? []).map((token) => token.replace(/\s/g, ""));
+  (value.replace(PHONE_PATTERN, " ").match(NUMBER_PATTERN) ?? []).map((token) =>
+    token.replace(/\s/g, ""),
+  );
 
 // Compares paragraph multisets, so reordering alone is not a change.
 function unmatched(

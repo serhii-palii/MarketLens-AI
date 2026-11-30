@@ -1,21 +1,31 @@
 // FILE: api/src/monitoring.ts
-// Runs one page check: backoff bookkeeping, daily domain limit, fetch, extraction, and snapshot storage.
+// Runs one page check: backoff bookkeeping, daily domain limit, fetch, extraction, change confirmation, and storage.
+import { compareSnapshots } from "./change-detection";
 import type { CollectResult } from "./collection";
 import {
+  confirmChange,
   createRun,
   finishRun,
   getPageToCheck,
+  getSnapshotContent,
+  listRecentSnapshots,
   markAttempt,
   postponePage,
   recordFailure,
-  recordSnapshot,
-  recordUnchanged,
+  recordNewSnapshot,
+  recordObservation,
+  type Observation,
   type RunTrigger,
+  type SnapshotInput,
 } from "./monitoring-store";
 import { extractPage } from "./page-extraction";
 import { readCounter, utcDay } from "./usage-limits";
 
 export const MAX_DOMAIN_FETCHES_PER_DAY = 100;
+// A new version of a page is confirmed by seeing it again; this is how soon the page is looked at again.
+export const CONFIRMATION_DELAY_MINUTES = 30;
+// How many stored versions are compared against, so a page that alternates between versions is recognized.
+export const RECENT_SNAPSHOTS_CONSIDERED = 8;
 const BASE_BACKOFF_MINUTES = 15;
 const MAX_BACKOFF_MINUTES = 24 * 60;
 
@@ -26,13 +36,19 @@ export interface CheckDeps {
 
 export type CheckOutcome =
   | "first_snapshot"
-  | "new_snapshot"
   | "unchanged"
+  | "pending_change"
+  | "known_variant"
+  | "reverted"
+  | "confirmed_change"
   | "failed";
 
 export interface CheckResult {
   outcome: CheckOutcome;
   snapshotId: number | null;
+  changeId: number | null;
+  significant: boolean | null;
+  score: number | null;
   reason: string | null;
   httpStatus: number | null;
   bytesRead: number | null;
@@ -61,6 +77,9 @@ const failed = (
 ): CheckResult => ({
   outcome: "failed",
   snapshotId: null,
+  changeId: null,
+  significant: null,
+  score: null,
   reason,
   httpStatus,
   bytesRead: null,
@@ -69,6 +88,10 @@ const failed = (
 });
 
 // Returns null when the page does not exist. Failures are recorded on the page and returned, not thrown.
+//
+// Change confirmation: a page keeps a confirmed version (baseline). Content that differs from it becomes a pending
+// candidate. Seeing the same candidate on the next check confirms it and records a change; seeing the baseline again
+// drops it (a flip-flopping page); a version seen before is reused instead of stored twice.
 export async function checkMonitoredPage(
   db: D1Database,
   pageId: number,
@@ -111,11 +134,13 @@ export async function checkMonitoredPage(
   const finish = (
     status: "succeeded" | "failed",
     snapshotsCreated: number,
+    changesFound: number,
     errorSummary: string | null,
   ) =>
     finishRun(db, runId, {
       status,
       snapshotsCreated,
+      changesFound,
       errorSummary,
       finishedAt: deps.now().toISOString(),
     });
@@ -129,7 +154,7 @@ export async function checkMonitoredPage(
         httpStatus: collected.status ?? null,
         now,
       });
-      await finish("failed", 0, collected.reason);
+      await finish("failed", 0, 0, collected.reason);
       return failed(collected.reason, collected.status ?? null);
     }
 
@@ -142,12 +167,12 @@ export async function checkMonitoredPage(
         httpStatus: fetched.status,
         now,
       });
-      await finish("failed", 0, extraction.reason);
+      await finish("failed", 0, 0, extraction.reason);
       return failed(extraction.reason, fetched.status);
     }
 
     const content = extraction.page;
-    const nextCheckAt = addMinutes(started, page.checkIntervalHours * 60);
+    const intervalMinutes = page.checkIntervalHours * 60;
     // "Truncated" means some of the page was not analyzed: cut at the download limit or at the analysis window.
     const truncated = fetched.truncated || content.regionTruncated;
     const summary = {
@@ -157,19 +182,15 @@ export async function checkMonitoredPage(
       extractedFrom: content.regionSource,
       reason: null,
     };
-
-    if (content.contentHash === page.lastContentHash) {
-      await recordUnchanged(db, {
-        pageId,
-        httpStatus: fetched.status,
-        nextCheckAt,
-        now,
-      });
-      await finish("succeeded", 0, null);
-      return { outcome: "unchanged", snapshotId: null, ...summary };
-    }
-
-    const snapshotId = await recordSnapshot(db, {
+    const observation = (minutes: number): Observation => ({
+      pageId,
+      httpStatus: fetched.status,
+      contentHash: content.contentHash,
+      canonicalUrl: content.canonicalUrl,
+      now,
+      nextCheckAt: addMinutes(started, minutes),
+    });
+    const snapshotInput = (): SnapshotInput => ({
       pageId,
       runId,
       contentHash: content.contentHash,
@@ -184,22 +205,98 @@ export async function checkMonitoredPage(
       htmlBytes: fetched.bytesRead,
       truncated,
       fetchedAt: now,
-      nextCheckAt,
     });
-    await finish("succeeded", 1, null);
-    return {
-      outcome:
-        page.lastContentHash === null ? "first_snapshot" : "new_snapshot",
-      snapshotId,
+    const noChange = {
+      changeId: null,
+      significant: null,
+      score: null,
       ...summary,
     };
+
+    if (page.baselineSnapshotId === null) {
+      const snapshotId = await recordNewSnapshot(
+        db,
+        snapshotInput(),
+        observation(intervalMinutes),
+        "baseline",
+      );
+      await finish("succeeded", 1, 0, null);
+      return { outcome: "first_snapshot", snapshotId, ...noChange };
+    }
+
+    const recent = await listRecentSnapshots(
+      db,
+      pageId,
+      RECENT_SNAPSHOTS_CONSIDERED,
+    );
+    const match = recent.find(
+      (snapshot) => snapshot.contentHash === content.contentHash,
+    );
+
+    if (match && match.id === page.baselineSnapshotId) {
+      await recordObservation(db, observation(intervalMinutes), null);
+      await finish("succeeded", 0, 0, null);
+      return {
+        outcome: page.pendingSnapshotId === null ? "unchanged" : "reverted",
+        snapshotId: match.id,
+        ...noChange,
+      };
+    }
+
+    if (match && match.id === page.pendingSnapshotId) {
+      const [before, after] = await Promise.all([
+        getSnapshotContent(db, page.baselineSnapshotId),
+        getSnapshotContent(db, match.id),
+      ]);
+      if (!before || !after)
+        throw new Error("A stored snapshot needed for comparison is missing.");
+      const assessment = compareSnapshots(before, after);
+      const changeId = await confirmChange(
+        db,
+        {
+          pageId,
+          fromSnapshotId: page.baselineSnapshotId,
+          toSnapshotId: match.id,
+          changeType: assessment.types.join(",") || "reordered",
+          diffJson: JSON.stringify(assessment.diff),
+          score: assessment.score,
+          analysisState: assessment.significant ? "pending" : "skipped",
+          detectedAt: now,
+        },
+        observation(intervalMinutes),
+      );
+      await finish("succeeded", 0, 1, null);
+      return {
+        outcome: "confirmed_change",
+        snapshotId: match.id,
+        changeId,
+        significant: assessment.significant,
+        score: assessment.score,
+        ...summary,
+      };
+    }
+
+    const soon = Math.min(intervalMinutes, CONFIRMATION_DELAY_MINUTES);
+    if (match) {
+      await recordObservation(db, observation(soon), match.id);
+      await finish("succeeded", 0, 0, null);
+      return { outcome: "known_variant", snapshotId: match.id, ...noChange };
+    }
+    const snapshotId = await recordNewSnapshot(
+      db,
+      snapshotInput(),
+      observation(soon),
+      "pending",
+    );
+    await finish("succeeded", 1, 0, null);
+    return { outcome: "pending_change", snapshotId, ...noChange };
   } catch (error) {
     // The attempt was already counted and the page backed off, so an unexpected error needs no further state change.
     console.error(
       "Page check failed unexpectedly:",
       error instanceof Error ? error.message : "unknown error",
     );
-    await finish("failed", 0, "internal_error").catch(() => undefined);
+    await finish("failed", 0, 0, "internal_error").catch(() => undefined);
     return failed("internal_error");
   }
 }

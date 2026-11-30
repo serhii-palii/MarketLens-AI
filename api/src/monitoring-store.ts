@@ -6,8 +6,9 @@ export interface PageToCheck {
   id: number;
   url: string;
   checkIntervalHours: number;
-  lastContentHash: string | null;
   consecutiveFailures: number;
+  baselineSnapshotId: number | null;
+  pendingSnapshotId: number | null;
 }
 
 export interface SnapshotInput {
@@ -25,7 +26,6 @@ export interface SnapshotInput {
   htmlBytes: number;
   truncated: boolean;
   fetchedAt: string;
-  nextCheckAt: string;
 }
 
 export interface SnapshotSummary {
@@ -53,6 +53,7 @@ export type RunTrigger = "manual" | "scheduled" | "demo";
 export interface RunSummary {
   status: "succeeded" | "failed";
   snapshotsCreated: number;
+  changesFound: number;
   errorSummary: string | null;
   finishedAt: string;
 }
@@ -63,23 +64,25 @@ export async function getPageToCheck(
 ): Promise<PageToCheck | null> {
   const row = await db
     .prepare(
-      "SELECT id, url, check_interval_hours, last_content_hash, consecutive_failures FROM monitored_pages WHERE id = ?",
+      "SELECT id, url, check_interval_hours, consecutive_failures, baseline_snapshot_id, pending_snapshot_id FROM monitored_pages WHERE id = ?",
     )
     .bind(id)
     .first<{
       id: number;
       url: string;
       check_interval_hours: number;
-      last_content_hash: string | null;
       consecutive_failures: number;
+      baseline_snapshot_id: number | null;
+      pending_snapshot_id: number | null;
     }>();
   return row
     ? {
         id: row.id,
         url: row.url,
         checkIntervalHours: row.check_interval_hours,
-        lastContentHash: row.last_content_hash,
         consecutiveFailures: row.consecutive_failures,
+        baselineSnapshotId: row.baseline_snapshot_id,
+        pendingSnapshotId: row.pending_snapshot_id,
       }
     : null;
 }
@@ -106,12 +109,13 @@ export async function finishRun(
 ): Promise<void> {
   await db
     .prepare(
-      "UPDATE monitoring_runs SET status = ?, finished_at = ?, pages_checked = 1, snapshots_created = ?, error_count = ?, error_summary = ? WHERE id = ?",
+      "UPDATE monitoring_runs SET status = ?, finished_at = ?, pages_checked = 1, snapshots_created = ?, changes_found = ?, error_count = ?, error_summary = ? WHERE id = ?",
     )
     .bind(
       summary.status,
       summary.finishedAt,
       summary.snapshotsCreated,
+      summary.changesFound,
       summary.errorSummary ? 1 : 0,
       summary.errorSummary,
       runId,
@@ -175,34 +179,79 @@ export async function postponePage(
     .run();
 }
 
-export async function recordUnchanged(
+// What a successful check records about the page itself, whatever it concluded about the content.
+export interface Observation {
+  pageId: number;
+  httpStatus: number;
+  contentHash: string;
+  canonicalUrl: string | null;
+  now: string;
+  nextCheckAt: string;
+}
+
+const OBSERVATION_SET =
+  "last_content_hash = ?, canonical_url = ?, last_checked_at = ?, last_http_status = ?, consecutive_failures = 0, last_error = NULL, next_check_at = ?, updated_at = ?";
+
+const observationValues = (o: Observation): unknown[] => [
+  o.contentHash,
+  o.canonicalUrl,
+  o.now,
+  o.httpStatus,
+  o.nextCheckAt,
+  o.now,
+];
+
+export interface RecentSnapshot {
+  id: number;
+  contentHash: string;
+}
+
+export async function listRecentSnapshots(
   db: D1Database,
-  input: {
-    pageId: number;
-    httpStatus: number;
-    nextCheckAt: string;
-    now: string;
-  },
+  pageId: number,
+  limit: number,
+): Promise<RecentSnapshot[]> {
+  const result = await db
+    .prepare(
+      "SELECT id, content_hash FROM snapshots WHERE monitored_page_id = ? ORDER BY id DESC LIMIT ?",
+    )
+    .bind(pageId, limit)
+    .all<{ id: number; content_hash: string }>();
+  return result.results.map((row) => ({
+    id: row.id,
+    contentHash: row.content_hash,
+  }));
+}
+
+// Records a check that matched a snapshot we already hold. pendingSnapshotId null clears any pending candidate.
+export async function recordObservation(
+  db: D1Database,
+  observation: Observation,
+  pendingSnapshotId: number | null,
 ): Promise<void> {
   await db
     .prepare(
-      "UPDATE monitored_pages SET last_checked_at = ?, last_http_status = ?, consecutive_failures = 0, last_error = NULL, next_check_at = ?, updated_at = ? WHERE id = ?",
+      `UPDATE monitored_pages SET ${OBSERVATION_SET}, pending_snapshot_id = ? WHERE id = ?`,
     )
     .bind(
-      input.now,
-      input.httpStatus,
-      input.nextCheckAt,
-      input.now,
-      input.pageId,
+      ...observationValues(observation),
+      pendingSnapshotId,
+      observation.pageId,
     )
     .run();
 }
 
-// Stores the snapshot and the page's new state together; returns the snapshot id.
-export async function recordSnapshot(
+// Stores a new snapshot and makes it the page's confirmed version (first sighting) or its pending candidate.
+export async function recordNewSnapshot(
   db: D1Database,
-  input: SnapshotInput,
+  snapshot: SnapshotInput,
+  observation: Observation,
+  role: "baseline" | "pending",
 ): Promise<number> {
+  const pointer =
+    role === "baseline"
+      ? "baseline_snapshot_id = last_insert_rowid(), pending_snapshot_id = NULL"
+      : "pending_snapshot_id = last_insert_rowid()";
   const results = await db.batch([
     db
       .prepare(
@@ -210,38 +259,182 @@ export async function recordSnapshot(
           "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       )
       .bind(
-        input.pageId,
-        input.runId,
-        input.contentHash,
-        input.finalUrl,
-        input.canonicalUrl,
-        input.title,
-        input.metaDescription,
-        JSON.stringify(input.headings),
-        JSON.stringify(input.links),
-        input.mainText,
-        input.httpStatus,
-        input.htmlBytes,
-        input.truncated ? 1 : 0,
-        input.fetchedAt,
+        snapshot.pageId,
+        snapshot.runId,
+        snapshot.contentHash,
+        snapshot.finalUrl,
+        snapshot.canonicalUrl,
+        snapshot.title,
+        snapshot.metaDescription,
+        JSON.stringify(snapshot.headings),
+        JSON.stringify(snapshot.links),
+        snapshot.mainText,
+        snapshot.httpStatus,
+        snapshot.htmlBytes,
+        snapshot.truncated ? 1 : 0,
+        snapshot.fetchedAt,
       ),
     db
       .prepare(
-        "UPDATE monitored_pages SET last_content_hash = ?, canonical_url = ?, last_checked_at = ?, last_http_status = ?, consecutive_failures = 0, last_error = NULL, next_check_at = ?, updated_at = ? WHERE id = ?",
+        `UPDATE monitored_pages SET ${OBSERVATION_SET}, ${pointer} WHERE id = ?`,
       )
-      .bind(
-        input.contentHash,
-        input.canonicalUrl,
-        input.fetchedAt,
-        input.httpStatus,
-        input.nextCheckAt,
-        input.fetchedAt,
-        input.pageId,
-      ),
+      .bind(...observationValues(observation), observation.pageId),
   ]);
   const snapshotId = results[0]?.meta.last_row_id;
   if (!snapshotId) throw new Error("Snapshot was not stored.");
   return snapshotId;
+}
+
+export interface ChangeInput {
+  pageId: number;
+  fromSnapshotId: number;
+  toSnapshotId: number;
+  changeType: string;
+  diffJson: string;
+  score: number;
+  analysisState: "pending" | "skipped";
+  detectedAt: string;
+}
+
+// Records a confirmed change and moves the page's confirmed version forward, together.
+export async function confirmChange(
+  db: D1Database,
+  change: ChangeInput,
+  observation: Observation,
+): Promise<number> {
+  const results = await db.batch([
+    db
+      .prepare(
+        "INSERT INTO changes (monitored_page_id, from_snapshot_id, to_snapshot_id, change_type, diff_json, significance_score, analysis_state, detected_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      )
+      .bind(
+        change.pageId,
+        change.fromSnapshotId,
+        change.toSnapshotId,
+        change.changeType,
+        change.diffJson,
+        change.score,
+        change.analysisState,
+        change.detectedAt,
+      ),
+    db
+      .prepare(
+        `UPDATE monitored_pages SET ${OBSERVATION_SET}, baseline_snapshot_id = ?, pending_snapshot_id = NULL WHERE id = ?`,
+      )
+      .bind(
+        ...observationValues(observation),
+        change.toSnapshotId,
+        observation.pageId,
+      ),
+  ]);
+  const changeId = results[0]?.meta.last_row_id;
+  if (!changeId) throw new Error("Change was not stored.");
+  return changeId;
+}
+
+export interface SnapshotContent {
+  title: string;
+  metaDescription: string;
+  headings: string[];
+  paragraphs: string[];
+}
+
+export async function getSnapshotContent(
+  db: D1Database,
+  id: number,
+): Promise<SnapshotContent | null> {
+  const row = await db
+    .prepare(
+      "SELECT title, meta_description, headings_json, main_text FROM snapshots WHERE id = ?",
+    )
+    .bind(id)
+    .first<{
+      title: string;
+      meta_description: string;
+      headings_json: string;
+      main_text: string;
+    }>();
+  if (!row) return null;
+  return {
+    title: row.title,
+    metaDescription: row.meta_description,
+    headings: JSON.parse(row.headings_json) as string[],
+    paragraphs: row.main_text.split("\n"),
+  };
+}
+
+export interface ChangeSummary {
+  id: number;
+  pageId: number;
+  fromSnapshotId: number | null;
+  toSnapshotId: number;
+  types: string[];
+  score: number;
+  significant: boolean;
+  analysisState: string;
+  detectedAt: string;
+}
+
+export interface ChangeDetail extends ChangeSummary {
+  diff: unknown;
+}
+
+interface ChangeRow {
+  id: number;
+  monitored_page_id: number;
+  from_snapshot_id: number | null;
+  to_snapshot_id: number;
+  change_type: string;
+  significance_score: number;
+  analysis_state: string;
+  detected_at: string;
+  diff_json?: string;
+}
+
+function toChangeSummary(row: ChangeRow): ChangeSummary {
+  return {
+    id: row.id,
+    pageId: row.monitored_page_id,
+    fromSnapshotId: row.from_snapshot_id,
+    toSnapshotId: row.to_snapshot_id,
+    types: row.change_type.split(","),
+    score: row.significance_score,
+    significant: row.analysis_state !== "skipped",
+    analysisState: row.analysis_state,
+    detectedAt: row.detected_at,
+  };
+}
+
+export async function listChanges(
+  db: D1Database,
+  pageId: number,
+  limit = 50,
+): Promise<ChangeSummary[]> {
+  const result = await db
+    .prepare(
+      "SELECT id, monitored_page_id, from_snapshot_id, to_snapshot_id, change_type, significance_score, analysis_state, detected_at FROM changes WHERE monitored_page_id = ? ORDER BY id DESC LIMIT ?",
+    )
+    .bind(pageId, limit)
+    .all<ChangeRow>();
+  return result.results.map(toChangeSummary);
+}
+
+export async function getChange(
+  db: D1Database,
+  id: number,
+): Promise<ChangeDetail | null> {
+  const row = await db
+    .prepare(
+      "SELECT id, monitored_page_id, from_snapshot_id, to_snapshot_id, change_type, significance_score, analysis_state, detected_at, diff_json FROM changes WHERE id = ?",
+    )
+    .bind(id)
+    .first<ChangeRow>();
+  return row
+    ? {
+        ...toChangeSummary(row),
+        diff: JSON.parse(row.diff_json ?? "{}") as unknown,
+      }
+    : null;
 }
 
 interface SnapshotRow {

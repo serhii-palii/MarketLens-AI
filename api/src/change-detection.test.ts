@@ -171,4 +171,25 @@ describe("compareSnapshots", () => {
     );
     expect(result.diff.added[0]?.length).toBeLessThanOrEqual(500);
   });
+
+  it("does not treat a changed phone number as a pricing change", () => {
+    const a = page({
+      paragraphs: [
+        ...filler(40),
+        "Have a larger contact list? Call 900 431 503 for custom pricing, annual plans, demos and more.",
+        "Pay $59 per month.",
+      ],
+    });
+    const b = page({
+      paragraphs: [
+        ...filler(40),
+        "Have a larger contact list? Call +1 (800) 330-4838 for custom pricing, annual plans, demos and more.",
+        "Pay $59 per month.",
+      ],
+    });
+    const result = compareSnapshots(a, b);
+    expect(result.diff.modifiedCount).toBe(1);
+    expect(result.diff.numericChanges).toHaveLength(0);
+    expect(result.significant).toBe(false);
+  });
 });

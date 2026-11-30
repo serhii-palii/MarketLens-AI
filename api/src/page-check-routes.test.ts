@@ -100,7 +100,7 @@ describe("running a check", () => {
     expect((await call("POST", "/pages/99/check")).status).toBe(404);
   });
 
-  it("stores a first snapshot, then reports an unchanged page, then a changed one", async () => {
+  it("stores a first snapshot, then reports unchanged, then a pending change that is confirmed", async () => {
     const first = await call("POST", "/pages/1/check");
     expect(first.status).toBe(200);
     expect(first.json["result"]).toMatchObject({
@@ -114,7 +114,16 @@ describe("running a check", () => {
 
     siteHtml = siteHtml.replace("$59", "$69");
     const third = await call("POST", "/pages/1/check");
-    expect(third.json["result"]).toMatchObject({ outcome: "new_snapshot" });
+    expect(third.json["result"]).toMatchObject({
+      outcome: "pending_change",
+      changeId: null,
+    });
+    const fourth = await call("POST", "/pages/1/check");
+    expect(fourth.json["result"]).toMatchObject({
+      outcome: "confirmed_change",
+      changeId: 1,
+      significant: true,
+    });
 
     const list = await call("GET", "/pages/1/snapshots");
     expect(list.json["snapshots"]).toHaveLength(2);
@@ -164,5 +173,28 @@ describe("running a check", () => {
     expect((await call("GET", "/snapshots/1", { auth: false })).status).toBe(
       401,
     );
+  });
+
+  it("lists and shows confirmed changes", async () => {
+    await call("POST", "/pages/1/check");
+    siteHtml = siteHtml.replace("$59", "$69");
+    await call("POST", "/pages/1/check");
+    await call("POST", "/pages/1/check");
+
+    const list = await call("GET", "/pages/1/changes");
+    expect(list.status).toBe(200);
+    expect(list.json["changes"]).toMatchObject([
+      { id: 1, pageId: 1, significant: true, analysisState: "pending" },
+    ]);
+
+    const detail = await call("GET", "/changes/1");
+    expect(detail.json["change"]).toMatchObject({
+      id: 1,
+      types: expect.arrayContaining(["numbers"]),
+    });
+    expect(JSON.stringify(detail.json)).toContain("$69");
+    expect((await call("GET", "/changes/99")).status).toBe(404);
+    expect((await call("GET", "/pages/99/changes")).status).toBe(404);
+    expect((await call("GET", "/changes/1", { auth: false })).status).toBe(401);
   });
 });
