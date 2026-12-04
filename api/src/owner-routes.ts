@@ -2,6 +2,14 @@
 // Owner-only routes for managing competitors and monitored pages.
 import { Hono, type Context } from "hono";
 import type { ZodError, ZodType } from "zod";
+import {
+  DEFAULT_DAILY_NEURON_CAP,
+  DEFAULT_MODEL,
+  MODELS,
+  analyzeChange,
+  type AiRunner,
+} from "./analysis-agent";
+import { getAnalysis, listAnalysesForChange } from "./analysis-store";
 import { collectPage } from "./collection";
 import {
   createCompetitor,
@@ -25,6 +33,7 @@ import {
 } from "./monitoring-store";
 import type { AppEnv } from "./owner-auth";
 import {
+  analyzeRequestSchema,
   createCompetitorSchema,
   createPageSchema,
   updateCompetitorSchema,
@@ -235,4 +244,58 @@ ownerRoutes.get("/changes/:id", async (c) => {
   if (id === null) return badId(c);
   const change = await getChange(c.env.DB_PRIVATE, id);
   return change ? c.json({ change }) : notFound(c);
+});
+
+// Runs the AI analysis for one change. A change that was already analyzed (or judged minor) needs force: true, and
+// every run adds a new analysis, so earlier analyses and review decisions are never replaced.
+ownerRoutes.post("/changes/:id/analyze", async (c) => {
+  const id = parseId(c.req.param("id"));
+  if (id === null) return badId(c);
+  const body = await readBody(c, analyzeRequestSchema);
+  if (!body.success) return invalidRequest(c, body.error);
+
+  const modelKey = c.env.AI_MODEL ?? DEFAULT_MODEL;
+  if (!MODELS[modelKey]) return c.json({ error: "unknown_model" }, 500);
+  const change = await getChange(c.env.DB_PRIVATE, id);
+  if (!change) return notFound(c);
+  if (
+    (change.analysisState === "completed" ||
+      change.analysisState === "skipped") &&
+    !body.data.force
+  ) {
+    return c.json(
+      { error: "analysis_not_needed", state: change.analysisState },
+      409,
+    );
+  }
+
+  const configuredCap = Number(c.env.AI_DAILY_NEURON_CAP);
+  const result = await analyzeChange(c.env.DB_PRIVATE, id, {
+    // The typed binding only accepts known model names; the model is chosen from the configured list at run time.
+    ai: c.env.AI as unknown as AiRunner,
+    now: () => new Date(),
+    nonce: () => crypto.randomUUID().replaceAll("-", "").slice(0, 16),
+    modelKey,
+    dailyNeuronCap:
+      Number.isFinite(configuredCap) && configuredCap > 0
+        ? configuredCap
+        : DEFAULT_DAILY_NEURON_CAP,
+  });
+  return result.status === "not_found" ? notFound(c) : c.json({ result });
+});
+
+ownerRoutes.get("/changes/:id/analyses", async (c) => {
+  const id = parseId(c.req.param("id"));
+  if (id === null) return badId(c);
+  if (!(await getChange(c.env.DB_PRIVATE, id))) return notFound(c);
+  return c.json({
+    analyses: await listAnalysesForChange(c.env.DB_PRIVATE, id),
+  });
+});
+
+ownerRoutes.get("/analyses/:id", async (c) => {
+  const id = parseId(c.req.param("id"));
+  if (id === null) return badId(c);
+  const analysis = await getAnalysis(c.env.DB_PRIVATE, id);
+  return analysis ? c.json({ analysis }) : notFound(c);
 });

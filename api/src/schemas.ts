@@ -98,3 +98,68 @@ export type CreateCompetitorInput = z.infer<typeof createCompetitorSchema>;
 export type UpdateCompetitorInput = z.infer<typeof updateCompetitorSchema>;
 export type CreatePageInput = z.infer<typeof createPageSchema>;
 export type UpdatePageInput = z.infer<typeof updatePageSchema>;
+
+// Model output. Unknown keys are dropped; everything else must match exactly.
+export const FINDING_CATEGORIES = [
+  "pricing",
+  "product",
+  "messaging",
+  "integration",
+  "other",
+  "none",
+] as const;
+export const TOOL_NAMES = [
+  "get_previous_findings",
+  "get_recent_changes",
+  "get_text_excerpt",
+] as const;
+
+export const findingSchema = z.object({
+  significant: z.boolean(),
+  category: z.enum(FINDING_CATEGORIES),
+  title: z.string().trim().min(1).max(160),
+  observed_change: z.string().trim().min(1).max(800),
+  interpretation: z.string().trim().max(1000),
+  potential_impact: z.string().trim().max(800),
+  priority: z.enum(["low", "medium", "high"]),
+  confidence: z.number().min(0).max(1),
+  uncertainty: z.string().trim().max(800),
+  evidence: z
+    .array(
+      z.object({
+        source: z.enum(["before", "after"]),
+        quote: z.string().trim().min(3).max(300),
+      }),
+    )
+    .max(6),
+});
+
+export const analysisStepSchema = z.discriminatedUnion("action", [
+  z.object({
+    action: z.literal("call_tool"),
+    tool: z.enum(TOOL_NAMES),
+    arguments: z.record(z.string(), z.unknown()).default({}),
+  }),
+  z.object({ action: z.literal("final"), finding: findingSchema }),
+]);
+
+export const toolArgumentSchemas = {
+  get_previous_findings: z.object({
+    limit: z.number().int().min(1).max(5).default(3),
+  }),
+  get_recent_changes: z.object({
+    limit: z.number().int().min(1).max(8).default(5),
+  }),
+  get_text_excerpt: z.object({
+    snapshot: z.enum(["before", "after"]),
+    contains: z.string().trim().min(2).max(60),
+    max_chars: z.number().int().min(100).max(800).default(500),
+  }),
+} as const;
+
+export const analyzeRequestSchema = z.strictObject({
+  force: z.boolean().optional(),
+});
+
+export type Finding = z.infer<typeof findingSchema>;
+export type AnalysisStep = z.infer<typeof analysisStepSchema>;

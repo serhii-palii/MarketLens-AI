@@ -5,6 +5,9 @@
 interface Env {
   OWNER_ACCESS_KEY: string;
   SESSION_SECRET: string;
+  // Optional settings: the model to use (see MODELS in analysis-agent.ts) and the daily AI budget in neurons.
+  AI_MODEL?: string;
+  AI_DAILY_NEURON_CAP?: string;
 }
 
 declare module "*.sql?raw" {
