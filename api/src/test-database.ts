@@ -65,6 +65,13 @@ class TestStatement {
   }
 }
 
+// Stand-in for the AI binding in tests that never reach the model.
+export const noAi = {
+  run: async () => {
+    throw new Error("AI is not available in this test.");
+  },
+} as unknown as Ai;
+
 export interface TestDatabase {
   database: D1Database;
   raw: SqlJsDatabase;

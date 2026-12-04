@@ -2,6 +2,7 @@
 // Tests for the health endpoint, cross-origin behavior, and error responses.
 import { describe, expect, it } from "vitest";
 import { app, type HealthResponse } from "./api-routes";
+import { noAi } from "./test-database";
 
 // Implements only the query path used by the health check.
 function fakeDatabase(reachable: boolean): D1Database {
@@ -18,6 +19,7 @@ function buildEnv(options: { demoReachable?: boolean } = {}): Env {
   return {
     DB_PRIVATE: fakeDatabase(true),
     DB_DEMO: fakeDatabase(options.demoReachable ?? true),
+    AI: noAi,
     OWNER_ACCESS_KEY: "k".repeat(64),
     SESSION_SECRET: "s".repeat(64),
   };

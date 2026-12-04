@@ -244,6 +244,32 @@ describe("change confirmation", () => {
     expect(scalar("SELECT COUNT(*) FROM changes")).toBe(1);
   });
 
+  it("does not analyze a page that returns to an earlier version", async () => {
+    addPage();
+    const a = same(bigPage(PRO("$59")));
+    const b = same(bigPage(PRO("$69")));
+    await check(a);
+    await check(b);
+    await check(b);
+    await check(a);
+    const result = await check(a);
+
+    expect(result).toMatchObject({
+      outcome: "confirmed_change",
+      significant: false,
+    });
+    expect(scalar("SELECT COUNT(*) FROM changes")).toBe(2);
+    expect(scalar("SELECT analysis_state FROM changes WHERE id = 1")).toBe(
+      "pending",
+    );
+    expect(scalar("SELECT analysis_state FROM changes WHERE id = 2")).toBe(
+      "skipped",
+    );
+    expect(
+      String(scalar("SELECT change_type FROM changes WHERE id = 2")),
+    ).toContain("revisit");
+  });
+
   it("skips AI analysis for a change that is not significant", async () => {
     addPage();
     const text = (word: string) =>

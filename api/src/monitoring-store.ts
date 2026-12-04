@@ -332,6 +332,21 @@ export async function confirmChange(
   return changeId;
 }
 
+// True when this snapshot already took part in a confirmed change of the page (as the old or the new version).
+export async function snapshotHasHistory(
+  db: D1Database,
+  pageId: number,
+  snapshotId: number,
+): Promise<boolean> {
+  const row = await db
+    .prepare(
+      "SELECT 1 AS found FROM changes WHERE monitored_page_id = ? AND (to_snapshot_id = ? OR from_snapshot_id = ?) LIMIT 1",
+    )
+    .bind(pageId, snapshotId, snapshotId)
+    .first<{ found: number }>();
+  return row !== null;
+}
+
 export interface SnapshotContent {
   title: string;
   metaDescription: string;

@@ -3,7 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { app } from "./api-routes";
 import { createSessionToken } from "./owner-auth";
-import { createTestDatabase, type TestDatabase } from "./test-database";
+import { createTestDatabase, noAi, type TestDatabase } from "./test-database";
 
 const SESSION_SECRET = "b2".repeat(32);
 const PAGE_URL = "https://acme.example.com/pricing";
@@ -44,6 +44,7 @@ beforeEach(async () => {
   env = {
     DB_PRIVATE: testDb.database,
     DB_DEMO: createTestDatabase().database,
+    AI: noAi,
     OWNER_ACCESS_KEY: "a1".repeat(32),
     SESSION_SECRET,
   };

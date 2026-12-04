@@ -14,6 +14,7 @@ import {
   recordFailure,
   recordNewSnapshot,
   recordObservation,
+  snapshotHasHistory,
   type Observation,
   type RunTrigger,
   type SnapshotInput,
@@ -251,16 +252,23 @@ export async function checkMonitoredPage(
       if (!before || !after)
         throw new Error("A stored snapshot needed for comparison is missing.");
       const assessment = compareSnapshots(before, after);
+      // A page that returns to a version it showed before is flip-flopping between variants, not changing: the change
+      // is kept for the record but is not sent to analysis.
+      const revisit = await snapshotHasHistory(db, pageId, match.id);
+      const significant = assessment.significant && !revisit;
+      const types = revisit
+        ? [...assessment.types, "revisit"]
+        : assessment.types;
       const changeId = await confirmChange(
         db,
         {
           pageId,
           fromSnapshotId: page.baselineSnapshotId,
           toSnapshotId: match.id,
-          changeType: assessment.types.join(",") || "reordered",
+          changeType: types.join(",") || "reordered",
           diffJson: JSON.stringify(assessment.diff),
           score: assessment.score,
-          analysisState: assessment.significant ? "pending" : "skipped",
+          analysisState: significant ? "pending" : "skipped",
           detectedAt: now,
         },
         observation(intervalMinutes),
@@ -270,7 +278,7 @@ export async function checkMonitoredPage(
         outcome: "confirmed_change",
         snapshotId: match.id,
         changeId,
-        significant: assessment.significant,
+        significant,
         score: assessment.score,
         ...summary,
       };

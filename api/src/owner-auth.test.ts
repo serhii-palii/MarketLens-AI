@@ -9,7 +9,7 @@ import {
   keysMatch,
   verifySessionToken,
 } from "./owner-auth";
-import { createTestDatabase, type TestDatabase } from "./test-database";
+import { createTestDatabase, noAi, type TestDatabase } from "./test-database";
 
 const OWNER_KEY = "a1".repeat(32);
 const SESSION_SECRET = "b2".repeat(32);
@@ -85,6 +85,7 @@ describe("auth routes", () => {
     env = {
       DB_PRIVATE: testDb.database,
       DB_DEMO: createTestDatabase().database,
+      AI: noAi,
       OWNER_ACCESS_KEY: OWNER_KEY,
       SESSION_SECRET,
     };

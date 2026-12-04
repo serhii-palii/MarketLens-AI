@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { app } from "./api-routes";
 import type { CompetitorRecord, PageRecord } from "./database";
 import { createSessionToken } from "./owner-auth";
-import { createTestDatabase, type TestDatabase } from "./test-database";
+import { createTestDatabase, noAi, type TestDatabase } from "./test-database";
 
 const SESSION_SECRET = "b2".repeat(32);
 
@@ -25,6 +25,7 @@ beforeEach(async () => {
   env = {
     DB_PRIVATE: testDb.database,
     DB_DEMO: createTestDatabase().database,
+    AI: noAi,
     OWNER_ACCESS_KEY: "a1".repeat(32),
     SESSION_SECRET,
   };
