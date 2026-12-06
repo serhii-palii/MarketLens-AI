@@ -163,3 +163,59 @@ export const analyzeRequestSchema = z.strictObject({
 
 export type Finding = z.infer<typeof findingSchema>;
 export type AnalysisStep = z.infer<typeof analysisStepSchema>;
+
+// Human review of an analysis. Each action is appended to the history; the newest one is the current state.
+export const REVIEW_STATES = [
+  "pending",
+  "approved",
+  "rejected",
+  "needs_review",
+] as const;
+export type ReviewState = (typeof REVIEW_STATES)[number];
+// Keep in step with the rejection trigger in migration 0004.
+export const MIN_REJECTION_NOTE_LENGTH = 5;
+
+export const reviewRequestSchema = z
+  .strictObject({
+    state: z.enum(REVIEW_STATES),
+    note: z.string().trim().max(5000).default(""),
+  })
+  .refine(
+    (value) =>
+      value.state !== "rejected" ||
+      value.note.length >= MIN_REJECTION_NOTE_LENGTH,
+    {
+      message: `A rejection needs a reason of at least ${MIN_REJECTION_NOTE_LENGTH} characters.`,
+      path: ["note"],
+    },
+  );
+
+// Query-string values arrive as text; these helpers accept plain positive integers and "true" or "false" only.
+const idParam = z
+  .string()
+  .regex(/^[1-9]\d{0,11}$/)
+  .transform(Number);
+const flagParam = z
+  .enum(["true", "false"])
+  .transform((value) => value === "true");
+
+export const reviewQuerySchema = z.strictObject({
+  state: z.enum(REVIEW_STATES).optional(),
+  priority: z.enum(["low", "medium", "high"]).optional(),
+  category: z.enum(FINDING_CATEGORIES).optional(),
+  competitorId: idParam.optional(),
+  pageId: idParam.optional(),
+  includeMinor: flagParam.optional(),
+  includeSuperseded: flagParam.optional(),
+  limit: idParam
+    .refine((value) => value <= 100, { message: "Use a limit of 100 or less." })
+    .optional(),
+  before: idParam.optional(),
+});
+
+export const reviewSummaryQuerySchema = z.strictObject({
+  includeMinor: flagParam.optional(),
+  includeSuperseded: flagParam.optional(),
+});
+
+export type ReviewRequest = z.infer<typeof reviewRequestSchema>;

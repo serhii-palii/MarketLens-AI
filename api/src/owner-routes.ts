@@ -32,6 +32,7 @@ import {
   listSnapshots,
 } from "./monitoring-store";
 import type { AppEnv } from "./owner-auth";
+import { reviewRoutes } from "./review-routes";
 import {
   analyzeRequestSchema,
   createCompetitorSchema,
@@ -86,6 +87,9 @@ ownerRoutes.use("*", async (c, next) => {
 });
 
 ownerRoutes.get("/me", (c) => c.json({ role: "owner" }));
+
+// Review queue, review actions, and review history.
+ownerRoutes.route("/", reviewRoutes);
 
 ownerRoutes.get("/competitors", async (c) =>
   c.json({ competitors: await listCompetitors(c.env.DB_PRIVATE) }),
