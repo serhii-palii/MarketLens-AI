@@ -24,6 +24,7 @@ api/worker-configuration.d.ts
 
 # Private project instructions
 PROJECT_INSTRUCTIONS.md
+context-bundle.md
 
 # Operating system
 .DS_Store
