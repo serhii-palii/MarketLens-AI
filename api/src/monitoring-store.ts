@@ -1,5 +1,6 @@
 // FILE: api/src/monitoring-store.ts
 // Data access for page checks: runs, snapshots, page scheduling state, and the robots.txt cache.
+import { SIGNIFICANCE_THRESHOLD } from "./change-detection";
 import type { RobotsCache, RobotsEntry } from "./collection";
 
 export interface PageToCheck {
@@ -407,14 +408,19 @@ interface ChangeRow {
 }
 
 function toChangeSummary(row: ChangeRow): ChangeSummary {
+  const types = row.change_type.split(",");
   return {
     id: row.id,
     pageId: row.monitored_page_id,
     fromSnapshotId: row.from_snapshot_id,
     toSnapshotId: row.to_snapshot_id,
-    types: row.change_type.split(","),
+    types,
     score: row.significance_score,
-    significant: row.analysis_state !== "skipped",
+    // Judged from the stored score, not the analysis state: analyzing a minor change by hand moves it to "completed"
+    // without making it significant. Revisits are kept for the record but never count as significant.
+    significant:
+      row.significance_score >= SIGNIFICANCE_THRESHOLD &&
+      !types.includes("revisit"),
     analysisState: row.analysis_state,
     detectedAt: row.detected_at,
   };

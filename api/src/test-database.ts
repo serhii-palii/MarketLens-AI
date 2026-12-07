@@ -104,6 +104,12 @@ export interface SeedAnalysisOptions {
   priority?: "low" | "medium" | "high";
   category?: string;
   title?: string;
+  // Stored output of a succeeded analysis; defaults to just the significance flag.
+  output?: Record<string, unknown>;
+  // Properties of the change that is created (ignored when changeId is given).
+  score?: number;
+  changeType?: string;
+  changeState?: "pending" | "skipped" | "completed" | "failed";
 }
 
 export interface SeededAnalysis {
@@ -150,8 +156,15 @@ export function seedAnalysis(
     }
     raw.run(
       "INSERT INTO changes (monitored_page_id, from_snapshot_id, to_snapshot_id, change_type, diff_json, significance_score, analysis_state) " +
-        "VALUES (?, ?, ?, 'text', '{}', 0.6, 'pending')",
-      [pageId, snapshotIds[0] ?? null, snapshotIds[1] ?? null],
+        "VALUES (?, ?, ?, ?, '{}', ?, ?)",
+      [
+        pageId,
+        snapshotIds[0] ?? null,
+        snapshotIds[1] ?? null,
+        options.changeType ?? "text",
+        options.score ?? 0.6,
+        options.changeState ?? "pending",
+      ],
     );
     changeId = lastInsertId(raw);
   } else {
@@ -165,7 +178,9 @@ export function seedAnalysis(
   const status = options.status ?? "succeeded";
   const output =
     status === "succeeded"
-      ? JSON.stringify({ significant: options.significant ?? true })
+      ? JSON.stringify(
+          options.output ?? { significant: options.significant ?? true },
+        )
       : null;
   raw.run(
     "INSERT INTO ai_analyses (change_id, status, model, prompt_version, title, category, priority, confidence, output_json) " +
