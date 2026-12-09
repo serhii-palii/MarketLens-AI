@@ -139,6 +139,24 @@ def shape(value, depth=0):
     return type(value).__name__
 
 
+def print_provenance(output):
+    """Shows where the finding came from, and warns when the page text looked like an attempt to instruct the model."""
+    provenance = output.get("provenance") if isinstance(output, dict) else None
+    if not isinstance(provenance, dict):
+        return
+    deterministic = provenance.get("deterministic")
+    deterministic = deterministic if isinstance(deterministic, dict) else {}
+    types = ", ".join(clean(kind) for kind in deterministic.get("types") or []) or "-"
+    print(wrap(
+        f"Provenance: detected {clean(provenance.get('detectedAt', '?'))}; analyzed {clean(provenance.get('analyzedAt', '?'))}; "
+        f"change types {types}; score {clean(deterministic.get('score', '?'))}; model {clean(provenance.get('model', '?'))}"
+    ))
+    flags = provenance.get("flags")
+    if isinstance(flags, dict) and flags.get("injectionSuspected"):
+        print(wrap("WARNING: instruction-like text was found in the page (prompt injection suspected). "
+                   "Check this finding against the live page before approving."))
+
+
 def print_item(base, cookie, item, position, total):
     print("\n" + "=" * 100)
     print(f"[{position}/{total}] #{item['analysisId']}  {item['reviewState']}  priority {clean(item.get('priority') or '-')}"
@@ -170,6 +188,7 @@ def print_item(base, cookie, item, position, total):
     else:
         print(wrap(f"(details unavailable: {describe(status, body)})"))
         print(wrap(item.get("title") or ""))
+    print_provenance(output)
 
 
 def record(base, cookie, analysis_id, state, note):
