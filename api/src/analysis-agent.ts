@@ -18,6 +18,10 @@ import {
   type SnapshotContent,
 } from "./monitoring-store";
 import {
+  REVIEW_STATE_GUIDANCE,
+  formatPreviousFindings,
+} from "./previous-findings";
+import {
   TOOL_NAMES,
   analysisStepSchema,
   toolArgumentSchemas,
@@ -25,7 +29,7 @@ import {
 } from "./schemas";
 import { incrementCounter, readCounter, utcDay } from "./usage-limits";
 
-export const PROMPT_VERSION = "analysis-v1";
+export const PROMPT_VERSION = "analysis-v2";
 export const MAX_TOOL_CALLS = 2;
 export const MAX_REPAIRS = 1;
 export const MAX_MODEL_CALLS = 5;
@@ -186,6 +190,7 @@ function systemPrompt(nonce: string): string {
     "Report only what the data supports. Do not invent prices, features, quotes, dates, companies, or sources. Keep observed facts separate from interpretation.",
     "Reply with exactly one JSON object and nothing else. It is either a tool request or the final finding.",
     'Tool request: {"action":"call_tool","tool":"<name>","arguments":{...}}. Tools: get_previous_findings {limit 1-5}; get_recent_changes {limit 1-8}; get_text_excerpt {snapshot "before" or "after", contains (2-60 characters), max_chars 100-800}. Call a tool only when it would materially improve the analysis. At most 2 tool calls are allowed.',
+    REVIEW_STATE_GUIDANCE,
     'Final finding: {"action":"final","finding":{"significant":boolean,"category":"pricing|product|messaging|integration|other|none","title":string,"observed_change":string,"interpretation":string,"potential_impact":string,"priority":"low|medium|high","confidence":number from 0 to 1,"uncertainty":string,"evidence":[{"source":"before|after","quote":string}]}}.',
     "observed_change states facts only. interpretation and potential_impact are clearly your own judgment. Every evidence quote must be copied exactly from the before or after page text in the data. A significant finding needs at least one quote.",
     "Cosmetic or purely editorial changes are not significant. If the evidence is insufficient or conflicting, set significant to false, category to none, lower the confidence, and explain the gap in uncertainty.",
@@ -404,16 +409,7 @@ async function runTool(
         env.context.pageId,
         limit,
       );
-      return {
-        findings: findings.map((item) => ({
-          title: item.title,
-          category: item.category,
-          priority: item.priority,
-          confidence: item.confidence,
-          review_state: item.reviewState,
-          analyzed_at: item.createdAt,
-        })),
-      };
+      return formatPreviousFindings(findings);
     }
     case "get_recent_changes": {
       const { limit } = toolArgumentSchemas.get_recent_changes.parse(

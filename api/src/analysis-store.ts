@@ -50,6 +50,11 @@ export interface AnalysisSummary {
   createdAt: string;
 }
 
+// A finding as the analysis model sees it: the review state plus the newest review note, if any.
+export interface RecentFinding extends AnalysisSummary {
+  reviewNote: string | null;
+}
+
 export interface AnalysisDetail extends AnalysisSummary {
   output: unknown;
   error: string | null;
@@ -178,20 +183,27 @@ export async function saveAnalysis(
   return analysisId;
 }
 
-// Successful analyses of the page's earlier changes, for the agent's history tool.
+// The note of the newest review action is the owner's latest comment (an empty note counts as none), so a reason
+// written for an earlier decision never outlives a later one.
+const REVIEW_NOTE =
+  "(SELECT NULLIF(note, '') FROM review_actions r WHERE r.analysis_id = a.id ORDER BY r.id DESC LIMIT 1)";
+
 export async function listRecentFindings(
   db: D1Database,
   pageId: number,
   limit: number,
-): Promise<AnalysisSummary[]> {
+): Promise<RecentFinding[]> {
   const result = await db
     .prepare(
-      `SELECT a.id, a.change_id, a.status, a.title, a.category, a.priority, a.confidence, a.model, a.prompt_version, a.created_at, ${REVIEW_STATE} AS review_state ` +
+      `SELECT a.id, a.change_id, a.status, a.title, a.category, a.priority, a.confidence, a.model, a.prompt_version, a.created_at, ${REVIEW_STATE} AS review_state, ${REVIEW_NOTE} AS review_note ` +
         "FROM ai_analyses a JOIN changes c ON c.id = a.change_id WHERE c.monitored_page_id = ? AND a.status = 'succeeded' ORDER BY a.id DESC LIMIT ?",
     )
     .bind(pageId, limit)
-    .all<AnalysisRow>();
-  return result.results.map(toSummary);
+    .all<AnalysisRow & { review_note: string | null }>();
+  return result.results.map((row) => ({
+    ...toSummary(row),
+    reviewNote: row.review_note,
+  }));
 }
 
 export async function listAnalysesForChange(
