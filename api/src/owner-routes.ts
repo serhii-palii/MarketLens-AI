@@ -33,6 +33,7 @@ import {
 } from "./monitoring-store";
 import type { AppEnv } from "./owner-auth";
 import { reviewRoutes } from "./review-routes";
+import { countReviewedFindings } from "./review-store";
 import {
   analyzeRequestSchema,
   createCompetitorSchema,
@@ -139,9 +140,20 @@ ownerRoutes.patch("/competitors/:id", async (c) => {
   }
 });
 
+// Deleting removes everything beneath it, including review decisions, so reviewed findings need ?force=true.
 ownerRoutes.delete("/competitors/:id", async (c) => {
   const id = parseId(c.req.param("id"));
   if (id === null) return badId(c);
+  if (c.req.query("force") !== "true") {
+    const reviewed = await countReviewedFindings(c.env.DB_PRIVATE, {
+      competitorId: id,
+    });
+    if (reviewed > 0)
+      return c.json(
+        { error: "has_reviewed_findings", reviewedFindings: reviewed },
+        409,
+      );
+  }
   return (await deleteCompetitor(c.env.DB_PRIVATE, id))
     ? c.body(null, 204)
     : notFound(c);
@@ -199,6 +211,16 @@ ownerRoutes.patch("/pages/:id", async (c) => {
 ownerRoutes.delete("/pages/:id", async (c) => {
   const id = parseId(c.req.param("id"));
   if (id === null) return badId(c);
+  if (c.req.query("force") !== "true") {
+    const reviewed = await countReviewedFindings(c.env.DB_PRIVATE, {
+      pageId: id,
+    });
+    if (reviewed > 0)
+      return c.json(
+        { error: "has_reviewed_findings", reviewedFindings: reviewed },
+        409,
+      );
+  }
   return (await deletePage(c.env.DB_PRIVATE, id))
     ? c.body(null, 204)
     : notFound(c);

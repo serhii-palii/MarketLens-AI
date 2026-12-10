@@ -100,9 +100,10 @@ const REVIEW_FROM =
   "JOIN monitored_pages p ON p.id = c.monitored_page_id " +
   "JOIN competitors k ON k.id = p.competitor_id " +
   LATEST_REVIEW_JOIN;
-// A finding without the flag counts as significant, so an unexpected output shape never hides findings.
+// The stored output keeps the model's finding under "finding" (next to "provenance"). A finding without the flag
+// counts as significant, so an unexpected output shape never hides findings.
 const SIGNIFICANT =
-  "COALESCE(json_extract(a.output_json, '$.significant'), 1) = 1";
+  "COALESCE(json_extract(a.output_json, '$.finding.significant'), 1) = 1";
 const SUPERSEDED =
   "EXISTS (SELECT 1 FROM ai_analyses n WHERE n.change_id = a.change_id AND n.status = 'succeeded' AND n.id > a.id)";
 
@@ -310,4 +311,27 @@ export async function countReviewStates(
   for (const row of result.results)
     counts[toReviewState(row.review_state)] = row.total;
   return counts;
+}
+
+export type ReviewedScope = { pageId: number } | { competitorId: number };
+
+// Number of analyses beneath a page or competitor that have at least one human review action. Deleting the page or
+// competitor would remove them together with their review history.
+export async function countReviewedFindings(
+  db: D1Database,
+  scope: ReviewedScope,
+): Promise<number> {
+  const [condition, id] =
+    "pageId" in scope
+      ? ["c.monitored_page_id = ?", scope.pageId]
+      : ["p.competitor_id = ?", scope.competitorId];
+  const row = await db
+    .prepare(
+      "SELECT COUNT(DISTINCT ra.analysis_id) AS total FROM review_actions ra " +
+        "JOIN ai_analyses a ON a.id = ra.analysis_id JOIN changes c ON c.id = a.change_id " +
+        `JOIN monitored_pages p ON p.id = c.monitored_page_id WHERE ${condition}`,
+    )
+    .bind(id)
+    .first<{ total: number }>();
+  return row?.total ?? 0;
 }
