@@ -104,7 +104,7 @@ export interface SeedAnalysisOptions {
   priority?: "low" | "medium" | "high";
   category?: string;
   title?: string;
-  // Stored output of a succeeded analysis; defaults to just the significance flag.
+  // Stored output of a succeeded analysis; defaults to a finding that carries only the significance flag.
   output?: Record<string, unknown>;
   // Properties of the change that is created (ignored when changeId is given).
   score?: number;
@@ -179,7 +179,9 @@ export function seedAnalysis(
   const output =
     status === "succeeded"
       ? JSON.stringify(
-          options.output ?? { significant: options.significant ?? true },
+          options.output ?? {
+            finding: { significant: options.significant ?? true },
+          },
         )
       : null;
   raw.run(

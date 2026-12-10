@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { saveAnalysis } from "./analysis-store";
 import {
   countReviewStates,
+  countReviewedFindings,
   getReviewState,
   listReviewHistory,
   listReviewQueue,
@@ -39,7 +40,7 @@ async function reanalyze(changeId: number, title: string): Promise<number> {
     category: "pricing",
     priority: "medium",
     confidence: 0.7,
-    outputJson: JSON.stringify({ significant: true }),
+    outputJson: JSON.stringify({ finding: { significant: true } }),
     error: null,
     tokensIn: 100,
     tokensOut: 50,
@@ -317,6 +318,15 @@ describe("review queue", () => {
     });
   });
 
+  it("keeps findings visible when the stored output has no finding block", async () => {
+    const odd = seedAnalysis(testDb.raw, { output: {} });
+    const queue = await listReviewQueue(db, {});
+    expect(queue.items.map((item) => item.analysisId)).toEqual([
+      odd.analysisId,
+    ]);
+    expect(queue.items[0]?.significant).toBe(true);
+  });
+
   it("filters by state, priority, category, competitor, and page", async () => {
     const a = seedAnalysis(testDb.raw, {
       priority: "high",
@@ -388,5 +398,36 @@ describe("review queue", () => {
       rejected: 1,
       needs_review: 0,
     });
+  });
+});
+
+describe("reviewed findings count", () => {
+  it("counts analyses with at least one review action under a page or competitor", async () => {
+    const a = seedAnalysis(testDb.raw);
+    const reanalysis = await reanalyze(a.changeId, "Second run");
+    const other = seedAnalysis(testDb.raw);
+    // Two actions on one analysis count once; an unreviewed analysis does not count.
+    await recordReview(
+      db,
+      a.analysisId,
+      { state: "needs_review", note: "" },
+      NOW,
+    );
+    await recordReview(db, a.analysisId, { state: "approved", note: "" }, NOW);
+
+    expect(await countReviewedFindings(db, { pageId: a.pageId })).toBe(1);
+    expect(
+      await countReviewedFindings(db, { competitorId: a.competitorId }),
+    ).toBe(1);
+    expect(await countReviewedFindings(db, { pageId: other.pageId })).toBe(0);
+
+    await recordReview(
+      db,
+      reanalysis,
+      { state: "rejected", note: "Wrong reading" },
+      NOW,
+    );
+    expect(await countReviewedFindings(db, { pageId: a.pageId })).toBe(2);
+    expect(await countReviewedFindings(db, { pageId: 999 })).toBe(0);
   });
 });
