@@ -9,7 +9,7 @@ import statistics
 import sys
 from collections import defaultdict
 
-PROBE_ORDER = ["noop", "page", "reads", "content", "writes", "fetch", "extract", "extract2"]
+PROBE_ORDER = ["noop", "page", "reads", "content", "writes", "fetch", "fetch250", "fetch_identity", "layout", "extract", "extract2"]
 CPU_LIMIT_MS = 10
 
 
@@ -35,11 +35,11 @@ def show(value):
 
 def print_probe_summary(by_stage, by_page_stage):
     print("\nCPU probe stages (CPU ms per request)")
-    print(f"{'stage':<9} {'runs':>5} {'median':>7} {'p90':>6} {'max':>6}")
+    print(f"{'stage':<14} {'runs':>5} {'median':>7} {'p90':>6} {'max':>6}")
     for stage in PROBE_ORDER:
         values = by_stage.get(stage)
         if values:
-            print(f"{stage:<9} {len(values):>5} {statistics.median(values):>7.1f} {percentile(values, 0.9):>6.1f} {max(values):>6.1f}")
+            print(f"{stage:<14} {len(values):>5} {statistics.median(values):>7.1f} {percentile(values, 0.9):>6.1f} {max(values):>6.1f}")
     base = median(by_stage.get("noop", []))
     lookup = median(by_stage.get("page", []))
     print("\nEstimated cost of each part (median ms)")
@@ -50,12 +50,25 @@ def print_probe_summary(by_stage, by_page_stage):
         ("reading the stored text (content - page)", None if lookup is None or not by_stage.get("content") else median(by_stage["content"]) - lookup),
         ("one database write (writes - page) / 4", None if lookup is None or not by_stage.get("writes") else (median(by_stage["writes"]) - lookup) / 4),
         ("fetching a page (fetch - page)", None if lookup is None or not by_stage.get("fetch") else median(by_stage["fetch"]) - lookup),
+        ("... with a 250 KB read cap (fetch250 - page)", None if lookup is None or not by_stage.get("fetch250") else median(by_stage["fetch250"]) - lookup),
+        ("... asking for no compression (fetch_identity - page)", None if lookup is None or not by_stage.get("fetch_identity") else median(by_stage["fetch_identity"]) - lookup),
+        ("extracting a page (extract - fetch)", None if not by_stage.get("extract") or not by_stage.get("fetch") else median(by_stage["extract"]) - median(by_stage["fetch"])),
         ("extracting a page (extract2 - extract)", None if not by_stage.get("extract2") or not by_stage.get("extract") else median(by_stage["extract2"]) - median(by_stage["extract"])),
     ]
     for label, value in rows:
-        print(f"  {label:<48} {show(value):>7}")
+        print(f"  {label:<54} {show(value):>7}")
+    print("  Each download-based stage downloads by itself and CPU is logged in whole milliseconds, so differences of")
+    print("  a millisecond or two between stages are within the noise.")
 
-    pages = sorted({page for (page, _) in by_page_stage})
+    variants = [stage for stage in ("fetch", "fetch250", "fetch_identity") if by_stage.get(stage)]
+    pages = sorted({page for (page, stage) in by_page_stage if stage in variants})
+    if len(variants) > 1 and pages:
+        print("\nPer page (median CPU ms) for the fetch variants")
+        print(f"{'page':>4} " + " ".join(f"{stage:>15}" for stage in variants))
+        for page in pages:
+            print(f"{page:>4} " + " ".join(f"{show(median(by_page_stage.get((page, stage), []))):>15}" for stage in variants))
+
+    pages = sorted({page for (page, stage) in by_page_stage if stage in ("fetch", "extract", "extract2")})
     if pages and by_stage.get("extract2") and by_stage.get("extract"):
         print("\nPer page (median CPU ms): fetch, extract, extract2, and extraction alone (extract2 - extract)")
         print(f"{'page':>4} {'fetch':>7} {'extract':>8} {'extract2':>9} {'extraction':>11}")
