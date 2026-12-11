@@ -19,8 +19,11 @@ def quote(value):
     return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
-def call(base, path, method="GET", body=None, cookie=None):
+def call(base, path, method="GET", body=None, cookie=None, timeout=20, exit_on_error=True):
     """Returns (status, parsed JSON or None, list of Set-Cookie values). Never raises on HTTP errors.
+
+    When curl itself fails (no connection, timeout), the program stops with a message, or, with exit_on_error=False,
+    the call returns (None, None, []).
 
     The request is given to curl on standard input, so the key and the session cookie never appear in the process list.
     """
@@ -31,12 +34,14 @@ def call(base, path, method="GET", body=None, cookie=None):
     if cookie:
         config.append(f"header = {quote('cookie: ' + cookie)}")
     result = subprocess.run(
-        ["curl", "-s", "-i", "--max-time", "20", "-K", "-"],
+        ["curl", "-s", "-i", "--max-time", str(timeout), "-K", "-"],
         input="\n".join(config) + "\n",
         capture_output=True,
         text=True,
     )
     if result.returncode != 0 or not result.stdout:
+        if not exit_on_error:
+            return None, None, []
         reason = {6: "the address could not be resolved", 7: "connection refused", 28: "timed out", 35: "TLS handshake failed", 60: "the certificate was not trusted"}.get(
             result.returncode, f"curl exit code {result.returncode}"
         )

@@ -25,6 +25,8 @@ ROUND2_STAGES = ["fetch", "fetch250", "fetch_identity", "layout"]
 NETWORK_STAGES = {"fetch", "fetch250", "fetch_identity", "layout", "extract", "extract2"}
 MAX_REPEATS = 5
 PAUSE_SECONDS = 0.4
+# A page check stops after 25 seconds inside the Worker, so the request limit must be longer than that.
+DEFAULT_TIMEOUT_SECONDS = 40
 
 
 def active_pages(base, cookie):
@@ -86,6 +88,7 @@ def main():
     parser = argparse.ArgumentParser(description="Run the CPU probe stages.")
     parser.add_argument("--repeats", type=int, default=3, help=f"rounds to run (1 to {MAX_REPEATS})")
     parser.add_argument("--stages", default=",".join(DEFAULT_STAGES), help="comma-separated stages to run")
+    parser.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT_SECONDS, help="seconds to wait for one probe request")
     parser.add_argument("--round2", action="store_true", help="run the stages fetch, fetch250, fetch_identity, and layout")
     parser.add_argument("--validators", action="store_true", help="check conditional-request support instead of probing")
     args = parser.parse_args()
@@ -116,14 +119,20 @@ def main():
         started = datetime.now(timezone.utc)
         print(f"Probing {len(pages)} active pages, {args.repeats} round(s), stages: {', '.join(stages)}")
         failures = {}
+        slow_pages = set()
         last_extract = {}
         last_layout = {}
         for _ in range(args.repeats):
             for stage in stages:
                 for page_id in (pages[:1] if stage == "noop" else pages):
-                    status, body, _ = call(base, f"/api/owner/pages/{page_id}/probe/{stage}", "POST", {}, cookie)
+                    if page_id in slow_pages and stage in NETWORK_STAGES:
+                        continue
+                    status, body, _ = call(base, f"/api/owner/pages/{page_id}/probe/{stage}", "POST", {}, cookie,
+                                           timeout=args.timeout, exit_on_error=False)
                     problem = None
-                    if status != 200 or not isinstance(body, dict):
+                    if status is None:
+                        problem = "no_response"
+                    elif status != 200 or not isinstance(body, dict):
                         problem = describe(status, body)
                     elif body.get("ok") is False:
                         problem = body.get("reason", "failed")
@@ -131,6 +140,8 @@ def main():
                         problem = body.get("reason", "extraction failed")
                     if problem:
                         failures[(stage, problem)] = failures.get((stage, problem), 0) + 1
+                        if stage in NETWORK_STAGES and problem in ("no_response", "timeout"):
+                            slow_pages.add(page_id)
                     elif stage == "extract":
                         last_extract[page_id] = body
                     elif stage == "layout":
@@ -140,6 +151,8 @@ def main():
         ended = datetime.now(timezone.utc)
 
         print(f"\nRun window (UTC): {started:%Y-%m-%d %H:%M:%S} to {ended:%Y-%m-%d %H:%M:%S}")
+        if slow_pages:
+            print(f"Skipped for the rest of the run after a timeout: page(s) {', '.join(str(p) for p in sorted(slow_pages))}")
         if failures:
             print("Stages that did not complete normally (stage, problem, times):")
             for (stage, problem), count in sorted(failures.items()):
