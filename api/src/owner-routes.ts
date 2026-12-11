@@ -11,6 +11,7 @@ import {
 } from "./analysis-agent";
 import { getAnalysis, listAnalysesForChange } from "./analysis-store";
 import { collectPage } from "./collection";
+import { probeRoutes } from "./cpu-probe-routes";
 import {
   createCompetitor,
   createPage,
@@ -91,6 +92,9 @@ ownerRoutes.get("/me", (c) => c.json({ role: "owner" }));
 
 // Review queue, review actions, and review history.
 ownerRoutes.route("/", reviewRoutes);
+
+// Temporary (CPU spike): stage-by-stage page check probes. Remove together with cpu-probe-routes.ts.
+ownerRoutes.route("/", probeRoutes);
 
 ownerRoutes.get("/competitors", async (c) =>
   c.json({ competitors: await listCompetitors(c.env.DB_PRIVATE) }),
