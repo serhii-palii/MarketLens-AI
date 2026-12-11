@@ -56,7 +56,8 @@ def print_probe_summary(by_stage, by_page_stage):
         ("extracting a page (extract2 - extract)", None if not by_stage.get("extract2") or not by_stage.get("extract") else median(by_stage["extract2"]) - median(by_stage["extract"])),
     ]
     for label, value in rows:
-        print(f"  {label:<54} {show(value):>7}")
+        if value is not None:
+            print(f"  {label:<54} {show(value):>7}")
     print("  Each download-based stage downloads by itself and CPU is logged in whole milliseconds, so differences of")
     print("  a millisecond or two between stages are within the noise.")
 
