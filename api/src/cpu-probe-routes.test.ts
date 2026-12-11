@@ -1,6 +1,6 @@
 // FILE: api/src/cpu-probe-routes.test.ts
 // Tests for the temporary CPU probe routes (removed together with them after the CPU spike).
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { collectPage, type FetchedPage } from "./collection";
 import { createSessionToken } from "./owner-auth";
 import { extractPage, type ExtractedPage } from "./page-extraction";
@@ -55,11 +55,18 @@ interface ProbeBody {
   domainFetches?: number;
   writes?: number;
   sameHash?: boolean;
+  htmlChars?: number;
+  mainStart?: number;
+  mainEnd?: number;
 }
 
 let testDb: TestDatabase;
 let env: Env;
 let cookie: string;
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 beforeEach(async () => {
   vi.clearAllMocks();
@@ -176,6 +183,56 @@ describe("network stages", () => {
     expect(collect).toHaveBeenCalledTimes(1);
     expect(collect.mock.calls[0]?.[0]).toBe(pageUrl(pageId));
     expect(extract).not.toHaveBeenCalled();
+  });
+
+  it("fetch250 reads at most 250 KB, and the other stages use the default cap", async () => {
+    const { pageId } = seedAnalysis(testDb.raw);
+    await probe(`/pages/${pageId}/probe/fetch250`);
+    expect(collect.mock.calls[0]?.[1]?.maxBytes).toBe(250_000);
+    expect(extract).not.toHaveBeenCalled();
+
+    await probe(`/pages/${pageId}/probe/fetch`);
+    expect(collect.mock.calls[1]?.[1]?.maxBytes).toBeUndefined();
+  });
+
+  it("fetch_identity asks every request for an uncompressed response", async () => {
+    const { pageId } = seedAnalysis(testDb.raw);
+    const stub = vi.fn().mockResolvedValue(new Response("ok"));
+    vi.stubGlobal("fetch", stub);
+    collect.mockImplementationOnce(async (_url, options) => {
+      await options.fetch("https://example.test/robots.txt", {
+        headers: { accept: "text/html" },
+      });
+      return { ok: true, page: fetchedPage };
+    });
+    const result = await probe(`/pages/${pageId}/probe/fetch_identity`);
+    expect(result.json.ok).toBe(true);
+    const headers = new Headers(stub.mock.calls[0]?.[1]?.headers);
+    expect(headers.get("accept-encoding")).toBe("identity");
+    expect(headers.get("accept")).toBe("text/html");
+  });
+
+  it("layout reports where the main element sits and does not extract", async () => {
+    const { pageId } = seedAnalysis(testDb.raw);
+    const html = "<html><body><p>x</p><main>m</main><footer>f</footer></body>";
+    collect.mockResolvedValueOnce({
+      ok: true,
+      page: { ...fetchedPage, html },
+    });
+    const result = await probe(`/pages/${pageId}/probe/layout`);
+    expect(result.json).toMatchObject({
+      htmlChars: html.length,
+      mainStart: html.indexOf("<main>"),
+      mainEnd: html.indexOf("</main>"),
+    });
+    expect(extract).not.toHaveBeenCalled();
+
+    collect.mockResolvedValueOnce({
+      ok: true,
+      page: { ...fetchedPage, html: "<html><body>none</body>" },
+    });
+    const without = await probe(`/pages/${pageId}/probe/layout`);
+    expect(without.json).toMatchObject({ mainStart: -1, mainEnd: -1 });
   });
 
   it("extract fetches once and extracts once", async () => {

@@ -15,8 +15,10 @@ import { incrementCounter, readCounter, utcDay } from "./usage-limits";
 
 // noop: routing and authentication only. page: one page lookup. reads: the reads of an unchanged check. content: the
 // stored text of the baseline. writes: four counter updates, like the writes of an unchanged check. fetch: the full
-// fetch (DNS, robots.txt, page). extract: fetch plus extraction. extract2: fetch plus two extractions of the same HTML,
-// so the second run isolates the extraction cost from network noise.
+// fetch (DNS, robots.txt, page). fetch250: the same with a 250 KB read cap. fetch_identity: the same, asking for
+// uncompressed responses. layout: the fetch plus where the main element sits in the HTML. extract: fetch plus
+// extraction. extract2: fetch plus two extractions of the same HTML. Every download-based stage downloads by itself, so
+// differences of a millisecond or two between stages are within the noise.
 export const PROBE_STAGES = [
   "noop",
   "page",
@@ -24,6 +26,9 @@ export const PROBE_STAGES = [
   "content",
   "writes",
   "fetch",
+  "fetch250",
+  "fetch_identity",
+  "layout",
   "extract",
   "extract2",
 ] as const;
@@ -31,6 +36,13 @@ type ProbeStage = (typeof PROBE_STAGES)[number];
 
 const SNAPSHOTS_LISTED = 8;
 const WRITES_PER_PROBE = 4;
+const SMALL_READ_CAP = 250_000;
+
+function withoutCompression(init?: RequestInit): RequestInit {
+  const headers = new Headers(init?.headers);
+  headers.set("accept-encoding", "identity");
+  return { ...init, headers };
+}
 
 export const probeRoutes = new Hono<AppEnv>();
 
@@ -80,12 +92,18 @@ probeRoutes.post("/pages/:id/probe/:stage", async (c) => {
       return c.json({ stage, writes: WRITES_PER_PROBE });
     }
     case "fetch":
+    case "fetch250":
+    case "fetch_identity":
+    case "layout":
     case "extract":
     case "extract2": {
+      const identity = stage === "fetch_identity";
       const collected = await collectPage(page.url, {
         // The wrapper calls the global fetch without a receiver object, which the Workers runtime requires.
-        fetch: (input, init) => fetch(input, init),
+        fetch: (input, init) =>
+          fetch(input, identity ? withoutCompression(init) : init),
         robots: createRobotsCache(db),
+        ...(stage === "fetch250" ? { maxBytes: SMALL_READ_CAP } : {}),
       });
       if (!collected.ok)
         return c.json({ stage, ok: false, reason: collected.reason });
@@ -98,7 +116,14 @@ probeRoutes.post("/pages/:id/probe/:stage", async (c) => {
         fetchTruncated: fetched.truncated,
         redirects: fetched.redirects.length,
       };
-      if (stage === "fetch") return c.json(facts);
+      if (stage === "layout")
+        return c.json({
+          ...facts,
+          htmlChars: fetched.html.length,
+          mainStart: fetched.html.search(/<main[\s>]/i),
+          mainEnd: fetched.html.search(/<\/main\s*>/i),
+        });
+      if (stage !== "extract" && stage !== "extract2") return c.json(facts);
 
       const extraction = await extractPage(fetched.html, fetched.finalUrl);
       if (!extraction.ok)
