@@ -8,6 +8,8 @@ interface Env {
   // Optional settings: the model to use (see MODELS in analysis-agent.ts) and the daily AI budget in neurons.
   AI_MODEL?: string;
   AI_DAILY_NEURON_CAP?: string;
+  // Scheduled monitoring runs only when this is "on" (unset or any other value turns it off).
+  SCHEDULED_CHECKS?: string;
 }
 
 declare module "*.sql?raw" {

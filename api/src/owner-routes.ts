@@ -35,6 +35,7 @@ import {
 import type { AppEnv } from "./owner-auth";
 import { reviewRoutes } from "./review-routes";
 import { countReviewedFindings } from "./review-store";
+import { scheduleRoutes } from "./schedule-routes";
 import {
   analyzeRequestSchema,
   createCompetitorSchema,
@@ -92,6 +93,9 @@ ownerRoutes.get("/me", (c) => c.json({ role: "owner" }));
 
 // Review queue, review actions, and review history.
 ownerRoutes.route("/", reviewRoutes);
+
+// Status of scheduled monitoring.
+ownerRoutes.route("/", scheduleRoutes);
 
 // Temporary (CPU spike): stage-by-stage page check probes. Remove together with cpu-probe-routes.ts.
 ownerRoutes.route("/", probeRoutes);

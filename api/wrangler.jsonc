@@ -1,5 +1,5 @@
 // FILE: api/wrangler.jsonc
-// Worker configuration: entry point, static assets, database bindings, and request logging.
+// Worker configuration: entry point, static assets, database bindings, request logging, and the cron schedule.
 
 {
   "$schema": "../node_modules/wrangler/config-schema.json",
@@ -7,6 +7,8 @@
   "main": "src/worker.ts",
   "compatibility_date": "2026-10-01",
   "observability": { "enabled": true },
+  // Cron tick every 10 minutes; it does nothing unless the SCHEDULED_CHECKS secret is "on".
+  "triggers": { "crons": ["*/10 * * * *"] },
   "ai": { "binding": "AI" },
   "assets": {
     // Built frontend, served by the same Worker as the API.
