@@ -1,4 +1,8 @@
 /* FILE: web/src/styles.css */
-/* Global styles: loads the utility-first CSS framework. */
+/* Global styles: loads the utility-first CSS framework and lets form controls follow the light or dark setting. */
 
 @import "tailwindcss";
+
+:root {
+  color-scheme: light dark;
+}
