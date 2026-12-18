@@ -40,13 +40,13 @@ export function LoginPage() {
   return (
     <main className="mx-auto flex min-h-screen max-w-sm flex-col justify-center px-6 py-12">
       <h1 className="text-2xl font-semibold">MarketLens AI</h1>
-      <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+      <p className="mt-1 text-sm text-muted">
         Sign in to the private workspace.
       </p>
 
       <form
         onSubmit={(event) => void submit(event)}
-        className="mt-6 rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900"
+        className="mt-6 rounded-lg border border-line bg-surface p-4"
       >
         <label htmlFor="access-key" className="block text-sm font-medium">
           Owner access key
@@ -59,18 +59,15 @@ export function LoginPage() {
           required
           value={accessKey}
           onChange={(event) => setAccessKey(event.target.value)}
-          className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm focus-visible:outline-2 focus-visible:outline-indigo-600 dark:border-slate-700 dark:bg-slate-950"
+          className="mt-1 w-full rounded-md border border-field-line bg-field px-3 py-2 text-sm focus-visible:outline-2 focus-visible:outline-accent"
         />
-        <div
-          role="alert"
-          className="min-h-5 pt-2 text-sm text-red-700 dark:text-red-400"
-        >
+        <div role="alert" className="min-h-5 pt-2 text-sm text-danger">
           {error}
         </div>
         <button
           type="submit"
           disabled={busy || accessKey === ""}
-          className="mt-2 flex w-full items-center justify-center gap-2 rounded-md bg-indigo-600 px-3 py-2 text-sm font-medium text-white hover:bg-indigo-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 disabled:opacity-60"
+          className="mt-2 flex w-full items-center justify-center gap-2 rounded-md bg-accent px-3 py-2 text-sm font-medium text-on-accent hover:bg-accent-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:opacity-60"
         >
           {busy && (
             <LoaderCircle
