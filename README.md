@@ -74,7 +74,7 @@ tools/   Dependency-free Python helpers for manual checks and terminal review
 
 ## Local setup
 
-Requirements: Node.js 22 or newer and npm.
+Requirements: Node.js 22.22 or newer (or 24.15 or newer) and npm.
 
 ```bash
 npm install
