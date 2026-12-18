@@ -1,24 +1,14 @@
 // FILE: web/src/App.test.tsx
 // Tests for the application: sign-in, session handling, the overview screen, and error states.
+import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { formatAgo } from "./format";
 import {
-  cleanup,
-  fireEvent,
-  render,
-  screen,
-  waitFor,
-} from "@testing-library/react";
-import { MemoryRouter } from "react-router";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { App } from "./App";
-import { formatAgo } from "./pages/OverviewPage";
-
-type Handler = (init?: RequestInit) => Response;
-
-const json = (body: unknown, status = 200): Response =>
-  new Response(JSON.stringify(body), {
-    status,
-    headers: { "content-type": "application/json" },
-  });
+  json,
+  mockApi as fakeApi,
+  renderApp,
+  type Handler,
+} from "./test-utils";
 
 const COUNTS = {
   counts: { pending: 4, approved: 7, rejected: 2, needs_review: 1 },
@@ -50,17 +40,7 @@ const SCHEDULE = {
 let calls: string[];
 
 function mockApi(routes: Record<string, Handler>) {
-  calls = [];
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const key = `${init?.method ?? "GET"} ${String(input)}`;
-      calls.push(key);
-      const handler = routes[key];
-      if (!handler) throw new Error(`Unexpected request: ${key}`);
-      return handler(init);
-    }),
-  );
+  calls = fakeApi(routes);
 }
 
 const signedInRoutes = (
@@ -73,14 +53,6 @@ const signedInRoutes = (
   "POST /api/auth/logout": () => json({ authenticated: false }),
   ...overrides,
 });
-
-function renderApp(path = "/") {
-  return render(
-    <MemoryRouter initialEntries={[path]}>
-      <App />
-    </MemoryRouter>,
-  );
-}
 
 beforeEach(() => {
   calls = [];
@@ -324,6 +296,27 @@ describe("overview", () => {
       await screen.findByText(/2 runs were cut off before finishing/),
     ).toBeTruthy();
     expect(screen.getByText("Page #5 failed 10 times in a row")).toBeTruthy();
+  });
+
+  it("lists why scheduled runs failed", async () => {
+    mockApi(
+      signedInRoutes({
+        "GET /api/owner/schedule/status?hours=48": () =>
+          json({
+            status: {
+              ...SCHEDULE,
+              errorReasons: [
+                { reason: "http_error", count: 4 },
+                { reason: "timeout", count: 1 },
+              ],
+            },
+          }),
+      }),
+    );
+    renderApp();
+    expect(
+      await screen.findByText(/Failure reasons: http_error ×4, timeout ×1/),
+    ).toBeTruthy();
   });
 
   it("keeps the other cards working when one request fails", async () => {

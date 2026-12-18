@@ -3,12 +3,22 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   ApiError,
+  createCompetitor,
+  createPage,
+  fetchAnalysisDetail,
+  fetchCompetitors,
+  fetchPages,
   fetchHealth,
   fetchReviewCounts,
+  fetchReviewHistory,
+  fetchReviewQueue,
   fetchScheduleStatus,
   fetchSession,
   login,
   logout,
+  postReview,
+  updateCompetitor,
+  updatePage,
 } from "./api-client";
 
 const json = (body: unknown, status = 200): Response =>
@@ -173,5 +183,417 @@ describe("health", () => {
     await expect(fetchHealth()).rejects.toThrow("unexpected response");
     stubFetch(new Response("not json", { status: 200 }));
     await expect(fetchHealth()).rejects.toThrow("unexpected response");
+  });
+});
+
+const queueItem = {
+  analysisId: 12,
+  changeId: 3,
+  pageId: 2,
+  pageUrl: "https://example.test/pricing",
+  pageLabel: "Pricing",
+  competitorId: 1,
+  competitorName: "Acme",
+  title: "Pro plan price rises",
+  category: "pricing",
+  priority: "high",
+  confidence: 0.8,
+  significant: true,
+  superseded: false,
+  reviewState: "pending",
+  reviewNote: null,
+  reviewedAt: null,
+  createdAt: "2026-12-12T12:00:00.000Z",
+};
+
+describe("review queue", () => {
+  it("builds the request from the options and reads the page", async () => {
+    const stub = stubFetch(json({ analyses: [queueItem], nextCursor: 12 }));
+    const page = await fetchReviewQueue({
+      state: "approved",
+      includeMinor: true,
+      limit: 25,
+      before: 40,
+    });
+    expect(page).toEqual({ items: [queueItem], nextCursor: 12 });
+    expect(stub.mock.calls[0]?.[0]).toBe(
+      "/api/owner/analyses?state=approved&includeMinor=true&limit=25&before=40",
+    );
+
+    const plain = stubFetch(json({ analyses: [], nextCursor: null }));
+    await fetchReviewQueue();
+    expect(plain.mock.calls[0]?.[0]).toBe("/api/owner/analyses");
+  });
+
+  it("rejects items and cursors of the wrong type", async () => {
+    for (const broken of [
+      { analyses: [{ ...queueItem, reviewState: "done" }], nextCursor: null },
+      { analyses: [{ ...queueItem, analysisId: "12" }], nextCursor: null },
+      { analyses: [{ ...queueItem, title: 5 }], nextCursor: null },
+      { analyses: [queueItem], nextCursor: "12" },
+      { analyses: "none", nextCursor: null },
+    ]) {
+      stubFetch(json(broken));
+      await expect(fetchReviewQueue()).rejects.toThrow("unexpected response");
+    }
+  });
+
+  it("asks for the counts that include minor findings when told to", async () => {
+    const stub = stubFetch(
+      json({
+        counts: { pending: 1, approved: 0, rejected: 0, needs_review: 0 },
+      }),
+    );
+    await fetchReviewCounts(undefined, { includeMinor: true });
+    expect(stub.mock.calls[0]?.[0]).toBe(
+      "/api/owner/review/summary?includeMinor=true",
+    );
+  });
+});
+
+const finding = {
+  significant: true,
+  category: "pricing",
+  title: "Pro plan price rises",
+  observed_change: "49 became 59.",
+  interpretation: "About 20 percent more.",
+  potential_impact: "Buyers may leave.",
+  priority: "high",
+  confidence: 0.8,
+  uncertainty: "One page only.",
+  evidence: [{ source: "after", quote: "Pro 59 per month" }],
+};
+const provenance = {
+  competitor: "Acme",
+  page: {
+    label: "Pricing",
+    url: "https://example.test/pricing",
+    category: "marketing",
+  },
+  detectedAt: "2026-12-12T10:00:00.000Z",
+  analyzedAt: "2026-12-12T10:05:00.000Z",
+  model: "@cf/openai/gpt-oss-20b",
+  promptVersion: "analysis-v2",
+  deterministic: { types: ["text"], score: 0.5 },
+  flags: { injectionSuspected: true },
+};
+const analysis = {
+  id: 12,
+  changeId: 3,
+  status: "succeeded",
+  title: "Pro plan price rises",
+  category: "pricing",
+  priority: "high",
+  confidence: 0.8,
+  reviewState: "approved",
+  createdAt: "2026-12-12T10:05:00.000Z",
+  output: { finding, provenance },
+  error: null,
+};
+
+describe("finding detail", () => {
+  it("reads the finding and where it came from", async () => {
+    const stub = stubFetch(json({ analysis }));
+    const detail = await fetchAnalysisDetail(12);
+    expect(stub.mock.calls[0]?.[0]).toBe("/api/owner/analyses/12");
+    expect(detail).toMatchObject({
+      id: 12,
+      status: "succeeded",
+      reviewState: "approved",
+      confidence: 0.8,
+      finding: {
+        title: "Pro plan price rises",
+        evidence: [{ source: "after", quote: "Pro 59 per month" }],
+      },
+      provenance: {
+        competitor: "Acme",
+        injectionSuspected: true,
+        deterministic: { types: ["text"], score: 0.5 },
+      },
+    });
+  });
+
+  it("keeps the analysis when the stored output cannot be read", async () => {
+    for (const output of [
+      null,
+      {},
+      {
+        finding: { ...finding, evidence: [{ source: "middle", quote: "x" }] },
+        provenance,
+      },
+      { finding: { ...finding, confidence: "high" }, provenance },
+    ]) {
+      stubFetch(json({ analysis: { ...analysis, output } }));
+      const detail = await fetchAnalysisDetail(12);
+      expect(detail.id).toBe(12);
+      expect(detail.finding).toBeNull();
+    }
+    stubFetch(
+      json({
+        analysis: {
+          ...analysis,
+          output: { finding, provenance: { competitor: "Acme" } },
+        },
+      }),
+    );
+    const partial = await fetchAnalysisDetail(12);
+    expect(partial.finding).not.toBeNull();
+    expect(partial.provenance).toBeNull();
+  });
+
+  it("reads a failed analysis", async () => {
+    stubFetch(
+      json({
+        analysis: {
+          ...analysis,
+          status: "failed",
+          title: null,
+          category: null,
+          priority: null,
+          confidence: null,
+          output: null,
+          error: "model_error: timeout",
+        },
+      }),
+    );
+    expect(await fetchAnalysisDetail(12)).toMatchObject({
+      status: "failed",
+      error: "model_error: timeout",
+      title: null,
+      confidence: null,
+    });
+  });
+
+  it("rejects an answer without the basic fields and passes a 404 on", async () => {
+    stubFetch(json({ analysis: { id: 12 } }));
+    await expect(fetchAnalysisDetail(12)).rejects.toThrow(
+      "unexpected response",
+    );
+    stubFetch(json({ analysis: { ...analysis, reviewState: "done" } }));
+    await expect(fetchAnalysisDetail(12)).rejects.toThrow(
+      "unexpected response",
+    );
+    stubFetch(json({ error: "not_found" }, 404));
+    expect(
+      await fetchAnalysisDetail(12).catch((caught: unknown) => caught),
+    ).toMatchObject({ status: 404, code: "not_found" });
+  });
+});
+
+describe("review history and decisions", () => {
+  const action = {
+    id: 1,
+    analysisId: 12,
+    state: "approved",
+    note: "Checked",
+    createdAt: "2026-12-12T11:00:00.000Z",
+  };
+
+  it("reads the history", async () => {
+    const stub = stubFetch(
+      json({ reviewState: "approved", reviews: [action] }),
+    );
+    expect(await fetchReviewHistory(12)).toEqual({
+      reviewState: "approved",
+      reviews: [action],
+    });
+    expect(stub.mock.calls[0]?.[0]).toBe("/api/owner/analyses/12/reviews");
+    stubFetch(
+      json({
+        reviewState: "approved",
+        reviews: [{ ...action, state: "done" }],
+      }),
+    );
+    await expect(fetchReviewHistory(12)).rejects.toThrow("unexpected response");
+  });
+
+  it("sends a decision and reads the stored action", async () => {
+    const stub = stubFetch(
+      json({ review: action, reviewState: "approved" }, 201),
+    );
+    expect(await postReview(12, "approved", "Checked")).toEqual({
+      review: action,
+      reviewState: "approved",
+    });
+    const [path, init] = stub.mock.calls[0] ?? [];
+    expect(path).toBe("/api/owner/analyses/12/review");
+    expect(init?.method).toBe("POST");
+    expect(init?.body).toBe(
+      JSON.stringify({ state: "approved", note: "Checked" }),
+    );
+  });
+
+  it("carries the code and the validation messages of a refused decision", async () => {
+    stubFetch(json({ error: "no_change", state: "approved" }, 409));
+    expect(
+      await postReview(12, "approved", "").catch((caught: unknown) => caught),
+    ).toMatchObject({ status: 409, code: "no_change", issues: [] });
+
+    stubFetch(
+      json(
+        {
+          error: "invalid_request",
+          issues: [
+            { path: "note", message: "A rejection needs a reason." },
+            { path: "x" },
+          ],
+        },
+        400,
+      ),
+    );
+    expect(
+      await postReview(12, "rejected", "").catch((caught: unknown) => caught),
+    ).toMatchObject({
+      status: 400,
+      code: "invalid_request",
+      issues: ["A rejection needs a reason."],
+    });
+  });
+
+  it("rejects an answer that is not a stored action", async () => {
+    stubFetch(json({ review: { id: 1 }, reviewState: "approved" }, 201));
+    await expect(postReview(12, "approved", "")).rejects.toThrow(
+      "unexpected response",
+    );
+  });
+});
+
+const competitorRecord = {
+  id: 1,
+  name: "OpenAI",
+  websiteUrl: "https://openai.com/",
+  notes: "",
+  isActive: true,
+  pageCount: 2,
+  createdAt: "2026-12-01T00:00:00.000Z",
+  updatedAt: "2026-12-02T00:00:00.000Z",
+};
+const pageRecord = {
+  id: 2,
+  competitorId: 1,
+  url: "https://openai.com/pricing",
+  label: "Plans",
+  category: "marketing",
+  checkIntervalHours: 24,
+  isActive: true,
+  nextCheckAt: null,
+  lastCheckedAt: "2026-12-12T10:00:00.000Z",
+  lastHttpStatus: 200,
+  consecutiveFailures: 0,
+  lastError: null,
+  createdAt: "2026-12-01T00:00:00.000Z",
+  updatedAt: "2026-12-02T00:00:00.000Z",
+};
+
+describe("competitors and pages", () => {
+  it("reads the lists and checks every record", async () => {
+    const competitors = stubFetch(json({ competitors: [competitorRecord] }));
+    expect(await fetchCompetitors()).toEqual([competitorRecord]);
+    expect(competitors.mock.calls[0]?.[0]).toBe("/api/owner/competitors");
+
+    const pages = stubFetch(json({ pages: [pageRecord] }));
+    expect(await fetchPages(1)).toEqual([pageRecord]);
+    expect(pages.mock.calls[0]?.[0]).toBe("/api/owner/competitors/1/pages");
+
+    for (const broken of [
+      { competitors: [{ ...competitorRecord, isActive: "yes" }] },
+      { competitors: [{ ...competitorRecord, pageCount: "2" }] },
+      { competitors: [{ ...competitorRecord, websiteUrl: 5 }] },
+    ]) {
+      stubFetch(json(broken));
+      await expect(fetchCompetitors()).rejects.toThrow("unexpected response");
+    }
+    for (const broken of [
+      { pages: [{ ...pageRecord, checkIntervalHours: "24" }] },
+      { pages: [{ ...pageRecord, lastHttpStatus: "200" }] },
+      { pages: [{ ...pageRecord, lastError: 3 }] },
+    ]) {
+      stubFetch(json(broken));
+      await expect(fetchPages(1)).rejects.toThrow("unexpected response");
+    }
+  });
+
+  it("sends changes to the right address and method, and returns the stored record", async () => {
+    const created = stubFetch(json({ competitor: competitorRecord }, 201));
+    expect(await createCompetitor({ name: "OpenAI" })).toEqual(
+      competitorRecord,
+    );
+    expect(created.mock.calls[0]?.[0]).toBe("/api/owner/competitors");
+    expect(created.mock.calls[0]?.[1]?.method).toBe("POST");
+    expect(created.mock.calls[0]?.[1]?.body).toBe(
+      JSON.stringify({ name: "OpenAI" }),
+    );
+
+    const updated = stubFetch(json({ competitor: competitorRecord }));
+    await updateCompetitor(1, { isActive: false });
+    expect(updated.mock.calls[0]?.[0]).toBe("/api/owner/competitors/1");
+    expect(updated.mock.calls[0]?.[1]?.method).toBe("PATCH");
+    expect(updated.mock.calls[0]?.[1]?.body).toBe(
+      JSON.stringify({ isActive: false }),
+    );
+
+    const page = stubFetch(json({ page: pageRecord }, 201));
+    await createPage(1, {
+      url: "https://openai.com/pricing",
+      category: "marketing",
+    });
+    expect(page.mock.calls[0]?.[0]).toBe("/api/owner/competitors/1/pages");
+    expect(page.mock.calls[0]?.[1]?.method).toBe("POST");
+
+    const edited = stubFetch(json({ page: pageRecord }));
+    await updatePage(2, { label: "Plans" });
+    expect(edited.mock.calls[0]?.[0]).toBe("/api/owner/pages/2");
+    expect(edited.mock.calls[0]?.[1]?.method).toBe("PATCH");
+  });
+
+  it("carries the code and messages of a refused change", async () => {
+    stubFetch(json({ error: "duplicate_name" }, 409));
+    expect(
+      await createCompetitor({ name: "OpenAI" }).catch(
+        (caught: unknown) => caught,
+      ),
+    ).toMatchObject({
+      status: 409,
+      code: "duplicate_name",
+    });
+    stubFetch(json({ error: "duplicate_url" }, 409));
+    expect(
+      await createPage(1, {
+        url: "https://openai.com/pricing",
+        category: "marketing",
+      }).catch((caught: unknown) => caught),
+    ).toMatchObject({ status: 409, code: "duplicate_url" });
+    stubFetch(
+      json(
+        {
+          error: "invalid_request",
+          issues: [{ path: "websiteUrl", message: "Enter a valid URL." }],
+        },
+        400,
+      ),
+    );
+    expect(
+      await updateCompetitor(1, { websiteUrl: "x" }).catch(
+        (caught: unknown) => caught,
+      ),
+    ).toMatchObject({
+      status: 400,
+      issues: ["Enter a valid URL."],
+    });
+  });
+
+  it("rejects an answer that is not the stored record", async () => {
+    stubFetch(json({ competitor: { id: 1 } }));
+    await expect(updateCompetitor(1, { name: "x" })).rejects.toThrow(
+      "unexpected response",
+    );
+    stubFetch(json({ page: null }));
+    await expect(updatePage(2, { label: "x" })).rejects.toThrow(
+      "unexpected response",
+    );
+    stubFetch(json({}));
+    await expect(createCompetitor({ name: "x" })).rejects.toThrow(
+      "unexpected response",
+    );
   });
 });
