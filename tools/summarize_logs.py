@@ -56,8 +56,7 @@ def print_probe_summary(by_stage, by_page_stage):
         ("extracting a page (extract2 - extract)", None if not by_stage.get("extract2") or not by_stage.get("extract") else median(by_stage["extract2"]) - median(by_stage["extract"])),
     ]
     for label, value in rows:
-        if value is not None:
-            print(f"  {label:<54} {show(value):>7}")
+        print(f"  {label:<54} {show(value):>7}")
     print("  Each download-based stage downloads by itself and CPU is logged in whole milliseconds, so differences of")
     print("  a millisecond or two between stages are within the noise.")
 
@@ -132,9 +131,12 @@ def main(path):
         print_probe_summary(by_stage, by_page_stage)
 
     if other:
-        print("\nOther requests (route pattern, runs, cpu median, cpu max)")
+        print("\nOther requests (route pattern, runs, cpu median, p90, max, and how many ran over the 10 ms limit)")
+        print(f"{'':<40} {'runs':>4} {'median':>6} {'p90':>6} {'max':>6} {'over':>5}")
         for route, values in sorted(other.items(), key=lambda item: -len(item[1]))[:8]:
-            print(f"{route:<40} {len(values):>4} {statistics.median(values):>6.0f} {max(values):>6.0f}")
+            over = sum(1 for value in values if value > CPU_LIMIT_MS)
+            print(f"{route:<40} {len(values):>4} {statistics.median(values):>6.0f} {percentile(values, 0.9):>6.0f} "
+                  f"{max(values):>6.0f} {over:>5}")
     print("\nThis output has no addresses or timestamps; page numbers are local row numbers. It is safe to share.")
 
 
